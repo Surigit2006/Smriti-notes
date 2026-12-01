@@ -1,19 +1,21 @@
 "use client";
 
 import type React from "react";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 import type { LocalNote } from "@/database/dexie";
 import NoteCard from "./NoteCard";
 
 interface NoteListProps {
   notes: LocalNote[];
+  allNotes?: LocalNote[];
   selectedNoteId: string | null;
   onSelectNote: (note: LocalNote) => void;
   onContextMenu: (
     event: React.MouseEvent<HTMLButtonElement>,
     note: LocalNote,
   ) => void;
+  onCreateSubpage?: (parentId: string) => void;
 
   /** When provided, notes become draggable (drop them on a collection). */
   onMoveNoteToFolder?: (
@@ -26,10 +28,15 @@ interface NoteListProps {
 
   /** Text shown when empty. Pass null to render nothing. */
   emptyMessage?: string | null;
+
+  /** Render as a flat list (kept for compatibility; all pages render separately). */
+  flat?: boolean;
 }
 
 /** Custom drag type so only notes (not random text) can be dropped on collections. */
 export const NOTE_DRAG_TYPE = "application/x-smriti-note";
+
+const emptySubscribe = () => () => {};
 
 export default function NoteList({
   notes,
@@ -40,13 +47,11 @@ export default function NoteList({
   className,
   emptyMessage,
 }: NoteListProps) {
-  // Touch screens: HTML drag-and-drop fights long-press, so it is turned off.
-  // Notes are moved with the ⋯ menu (Move to collection) instead.
-  const [canDrag, setCanDrag] = useState(true);
-
-  useEffect(() => {
-    setCanDrag(!window.matchMedia("(hover: none)").matches);
-  }, []);
+  const canDrag = useSyncExternalStore(
+    emptySubscribe,
+    () => !window.matchMedia("(hover: none)").matches,
+    () => false,
+  );
 
   if (notes.length === 0) {
     if (emptyMessage === null) return null;

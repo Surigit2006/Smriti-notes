@@ -4,6 +4,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -32,11 +33,22 @@ import {
   Merge,
   Split,
   Ban,
+  FilePlus2,
+  FileText,
+  PenTool,
   X,
+  Image as ImageIcon,
+  Film,
+  Bookmark,
 } from "lucide-react";
+import { saveLocalAsset } from "@/database/assets";
+import VideoInsertModal from "./VideoInsertModal";
+import BookmarkInsertModal from "./BookmarkInsertModal";
+import { usePageNavigation } from "./PageNavigationContext";
 
 interface EditorMoreMenuProps {
   editor: Editor;
+  noteId?: string;
 }
 
 const MAX_ROWS = 100;
@@ -271,14 +283,119 @@ export function TableColorPicker({ editor }: { editor: Editor }) {
   );
 }
 
+const emptySubscribe = () => () => {};
+
 export default function EditorMoreMenu({
   editor,
+  noteId,
 }: EditorMoreMenuProps) {
+  const { currentNoteId, onOpenPagePicker, onCreateSubpage } =
+    usePageNavigation();
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
+
+  const handleInsertVideoUrl = ({
+    url,
+    embedUrl,
+    provider,
+  }: {
+    url: string;
+    embedUrl: string;
+    provider: string;
+  }) => {
+    editor
+      .chain()
+      .focus()
+      .setMediaEmbed({
+        url,
+        embedUrl,
+        provider,
+        align: "center",
+      })
+      .run();
+  };
+
+  const handleUploadVideoFile = async (file: File) => {
+    if (noteId) {
+      const asset = await saveLocalAsset(noteId, file, file.type, file.name);
+      editor
+        .chain()
+        .focus()
+        .setMediaEmbed({
+          assetId: asset.id,
+          provider: "video",
+          align: "center",
+        })
+        .run();
+    } else {
+      const objectUrl = URL.createObjectURL(file);
+      editor
+        .chain()
+        .focus()
+        .setMediaEmbed({
+          url: objectUrl,
+          embedUrl: objectUrl,
+          provider: "video",
+          align: "center",
+        })
+        .run();
+    }
+  };
+
+  const handleInsertBookmark = (data: {
+    url: string;
+    title?: string;
+    siteName?: string;
+  }) => {
+    editor.chain().focus().setBookmarkCard(data).run();
+  };
+
+  const handleInsertImageClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (noteId) {
+      const asset = await saveLocalAsset(noteId, file, file.type, file.name);
+      editor
+        .chain()
+        .focus()
+        .setResizableImage({
+          assetId: asset.id,
+          layout: "center",
+        })
+        .run();
+    } else {
+      const objectUrl = URL.createObjectURL(file);
+      editor
+        .chain()
+        .focus()
+        .setResizableImage({
+          src: objectUrl,
+          layout: "center",
+        })
+        .run();
+    }
+
+    e.target.value = "";
+    setOpen(false);
+  };
 
   const [position, setPosition] = useState({
     top: 0,
@@ -299,10 +416,6 @@ export default function EditorMoreMenu({
       })(),
     }),
   });
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   function toggleMenu() {
     if (!open && buttonRef.current) {
@@ -502,6 +615,75 @@ export default function EditorMoreMenu({
 
       <div className="my-2 border-t border-[var(--border)]" />
 
+      {/* ------------------------------ Media ------------------------------ */}
+
+      <SectionLabel>
+        <ImageIcon size={12} />
+        Media
+      </SectionLabel>
+
+      <MenuItem onClick={handleInsertImageClick}>
+        <ImageIcon size={16} />
+        Insert image
+      </MenuItem>
+
+      <MenuItem
+        onClick={() => {
+          setVideoModalOpen(true);
+          setOpen(false);
+        }}
+      >
+        <Film size={16} />
+        Insert video
+      </MenuItem>
+
+      <MenuItem
+        onClick={() => {
+          setBookmarkModalOpen(true);
+          setOpen(false);
+        }}
+      >
+        <Bookmark size={16} />
+        Insert bookmark card
+      </MenuItem>
+
+      <MenuItem
+        onClick={() =>
+          run(() => editor.chain().focus().setExcalidrawBlock().run())
+        }
+      >
+        <PenTool size={16} />
+        Drawing (Excalidraw)
+      </MenuItem>
+
+      {onOpenPagePicker && (
+        <MenuItem
+          onClick={() => {
+            setOpen(false);
+            onOpenPagePicker();
+          }}
+        >
+          <FileText size={16} />
+          Link to page
+        </MenuItem>
+      )}
+
+      {currentNoteId && (
+        <MenuItem
+          onClick={() => {
+            setOpen(false);
+            void onCreateSubpage(currentNoteId, "Untitled Subpage", {
+              openAfterCreate: true,
+            });
+          }}
+        >
+          <FilePlus2 size={16} />
+          New subpage
+        </MenuItem>
+      )}
+
+      <div className="my-2 border-t border-[var(--border)]" />
+
       {/* ------------------------------ Tables ------------------------------ */}
 
       <SectionLabel>
@@ -653,7 +835,28 @@ export default function EditorMoreMenu({
         More
       </button>
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+
       {mounted && open && createPortal(menu, document.body)}
+
+      <VideoInsertModal
+        open={videoModalOpen}
+        onClose={() => setVideoModalOpen(false)}
+        onInsertUrl={handleInsertVideoUrl}
+        onUploadFile={handleUploadVideoFile}
+      />
+
+      <BookmarkInsertModal
+        open={bookmarkModalOpen}
+        onClose={() => setBookmarkModalOpen(false)}
+        onInsert={handleInsertBookmark}
+      />
     </>
   );
 }

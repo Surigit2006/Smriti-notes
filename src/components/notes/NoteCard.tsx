@@ -2,7 +2,7 @@
 
 import type React from "react";
 import { useRef } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { FileText, MoreHorizontal } from "lucide-react";
 
 import type { LocalNote } from "@/database/dexie";
 
@@ -108,7 +108,7 @@ export default function NoteCard({
         }
         aria-current={selected ? "true" : undefined}
         className={[
-          "w-full cursor-pointer select-none rounded-lg px-2.5 py-2.5 pr-9 text-left [-webkit-touch-callout:none] md:py-1.5 md:pr-8",
+          "flex w-full cursor-pointer select-none items-center gap-1.5 rounded-lg px-2 py-2.5 pr-9 text-left [-webkit-touch-callout:none] md:py-1.5 md:pr-8",
           "transition-colors duration-150",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
           selected
@@ -116,12 +116,14 @@ export default function NoteCard({
             : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]",
         ].join(" ")}
       >
+        <FileText size={13} className="shrink-0 text-[var(--muted)]/75" />
+
         <span
-          className={`block truncate text-[13px] leading-5 ${
+          className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${
             selected ? "font-medium" : "font-normal"
           }`}
         >
-          {note.title?.trim() || "Untitled Note"}
+          {note.title?.trim() || "Untitled Page"}
         </span>
       </div>
 
@@ -129,7 +131,7 @@ export default function NoteCard({
       <button
         type="button"
         title="More options"
-        aria-label={`Options for ${note.title?.trim() || "Untitled Note"}`}
+        aria-label={`Options for ${note.title?.trim() || "Untitled Page"}`}
         onClick={(event) => {
           event.stopPropagation();
           event.preventDefault();

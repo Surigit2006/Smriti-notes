@@ -1,4 +1,3 @@
-
 import { db } from "@/database/dexie";
 import type { LocalFolder, LocalNote } from "@/database/dexie";
 
@@ -8,8 +7,8 @@ type NoteChanges = Partial<
     | "title"
     | "content"
     | "folderId"
+    | "parentId"
     | "isPinned"
-    | "isArchived"
     | "isTrashed"
     | "lastOpenedAt"
     | "trashedAt"
@@ -50,11 +49,24 @@ export async function createLocalNote(
   title = "",
   content = "",
   folderId: string | null = null,
+  parentId: string | null = null,
 ): Promise<LocalNote> {
-  if (folderId !== null) {
-    const folder = await requireFolder(folderId);
-    if (folder.isArchived || folder.isTrashed) {
-      throw new Error("Cannot create a note in an archived or trashed folder.");
+  let resolvedFolderId = folderId;
+
+  if (parentId !== null) {
+    const parent = await requireNote(parentId);
+    if (parent.isTrashed) {
+      throw new Error("Cannot create a subpage inside a trashed page.");
+    }
+    if (resolvedFolderId === null) {
+      resolvedFolderId = parent.folderId ?? null;
+    }
+  }
+
+  if (resolvedFolderId !== null) {
+    const folder = await requireFolder(resolvedFolderId);
+    if (folder.isTrashed) {
+      throw new Error("Cannot create a note in a trashed folder.");
     }
   }
 
@@ -62,11 +74,11 @@ export async function createLocalNote(
 
   const note: LocalNote = {
     id: crypto.randomUUID(),
-    folderId,
+    folderId: resolvedFolderId,
+    parentId,
     title,
     content,
     isPinned: false,
-    isArchived: false,
     isTrashed: false,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -83,7 +95,7 @@ export async function getLocalNotes(): Promise<LocalNote[]> {
   const notes = await db.notes.toArray();
 
   return notes
-    .filter((note) => !note.isTrashed && !note.isArchived)
+    .filter((note) => !note.isTrashed)
     .sort((a, b) => {
       const aDate = a.lastOpenedAt ?? a.updatedAt ?? a.createdAt;
       const bDate = b.lastOpenedAt ?? b.updatedAt ?? b.createdAt;
@@ -109,8 +121,8 @@ export async function updateLocalNote(
 
   if (changes.folderId) {
     const folder = await requireFolder(changes.folderId);
-    if (folder.isArchived || folder.isTrashed) {
-      throw new Error("Cannot move a note into an archived or trashed folder.");
+    if (folder.isTrashed) {
+      throw new Error("Cannot move a note into a trashed folder.");
     }
   }
 
@@ -124,7 +136,7 @@ export async function updateLocalNote(
 export async function openLocalNote(id: string): Promise<LocalNote> {
   const note = await requireNote(id);
 
-  if (note.isTrashed || note.isArchived) {
+  if (note.isTrashed) {
     throw new Error("This note is not available in the notes view.");
   }
 
@@ -156,7 +168,7 @@ export async function getPinnedNotes(): Promise<LocalNote[]> {
 export async function togglePinLocalNote(id: string): Promise<void> {
   const note = await requireNote(id);
 
-  if (note.isTrashed || note.isArchived) {
+  if (note.isTrashed) {
     throw new Error("Restore the note before pinning it.");
   }
 
@@ -167,47 +179,49 @@ export async function togglePinLocalNote(id: string): Promise<void> {
   });
 }
 
-export async function archiveLocalNote(id: string): Promise<void> {
-  const note = await requireNote(id);
-  if (note.isTrashed) throw new Error("Restore the note before archiving it.");
+async function collectDescendantIds(rootId: string): Promise<string[]> {
+  const allNotes = await db.notes.toArray();
+  const childrenByParent = new Map<string, string[]>();
+  for (const n of allNotes) {
+    if (n.parentId) {
+      const list = childrenByParent.get(n.parentId) ?? [];
+      list.push(n.id);
+      childrenByParent.set(n.parentId, list);
+    }
+  }
 
-  await db.notes.update(id, {
-    isArchived: true,
-    updatedAt: now(),
-    syncStatus: "pending",
-  });
-}
+  const result: string[] = [];
+  const stack = [rootId];
+  const visited = new Set<string>();
 
-export async function restoreLocalNoteFromArchive(
-  id: string,
-): Promise<void> {
-  const note = await requireNote(id);
-  if (note.isTrashed) throw new Error("Restore the note from Trash first.");
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    result.push(current);
+    const children = childrenByParent.get(current) ?? [];
+    for (const childId of children) {
+      stack.push(childId);
+    }
+  }
 
-  await db.notes.update(id, {
-    isArchived: false,
-    updatedAt: now(),
-    syncStatus: "pending",
-  });
-}
-
-export async function getArchivedNotes(): Promise<LocalNote[]> {
-  const notes = await db.notes.toArray();
-  return sortNewest(
-    notes.filter((note) => note.isArchived && !note.isTrashed),
-  );
+  return result;
 }
 
 export async function trashLocalNote(id: string): Promise<void> {
-  const note = await requireNote(id);
+  await requireNote(id);
   const timestamp = now();
+  const idsToTrash = await collectDescendantIds(id);
 
-  await db.notes.update(id, {
-    isTrashed: true,
-    isArchived: false,
-    trashedAt: timestamp,
-    updatedAt: timestamp,
-    syncStatus: "pending",
+  await db.transaction("rw", db.notes, async () => {
+    for (const targetId of idsToTrash) {
+      await db.notes.update(targetId, {
+        isTrashed: true,
+        trashedAt: timestamp,
+        updatedAt: timestamp,
+        syncStatus: "pending",
+      });
+    }
   });
 }
 
@@ -220,20 +234,38 @@ export async function restoreLocalNoteFromTrash(
   id: string,
 ): Promise<void> {
   const note = await requireNote(id);
+  const idsToRestore = await collectDescendantIds(id);
 
-  await db.notes.update(id, {
-    isTrashed: false,
-    isArchived: false,
-    trashedAt: null,
-    updatedAt: now(),
-    syncStatus: "pending",
+  // If the parent is still trashed, detach to top-level on restore
+  let parentId = note.parentId ?? null;
+  if (parentId) {
+    const parent = await db.notes.get(parentId);
+    if (!parent || parent.isTrashed) {
+      parentId = null;
+    }
+  }
+
+  const timestamp = now();
+  await db.transaction("rw", db.notes, async () => {
+    for (const targetId of idsToRestore) {
+      await db.notes.update(targetId, {
+        isTrashed: false,
+        trashedAt: null,
+        ...(targetId === id ? { parentId } : {}),
+        updatedAt: timestamp,
+        syncStatus: "pending",
+      });
+    }
   });
 }
 
 export async function permanentlyDeleteLocalNote(
   id: string,
 ): Promise<void> {
-  await db.notes.delete(id);
+  await db.transaction("rw", [db.notes, db.assets], async () => {
+    await db.assets.where("noteId").equals(id).delete();
+    await db.notes.delete(id);
+  });
 }
 
 export async function moveLocalNoteToFolder(
@@ -242,14 +274,14 @@ export async function moveLocalNoteToFolder(
 ): Promise<void> {
   const note = await requireNote(noteId);
 
-  if (note.isTrashed || note.isArchived) {
+  if (note.isTrashed) {
     throw new Error("Only active notes can be moved.");
   }
 
   if (folderId !== null) {
     const folder = await requireFolder(folderId);
-    if (folder.isArchived || folder.isTrashed) {
-      throw new Error("Cannot move a note into an archived or trashed folder.");
+    if (folder.isTrashed) {
+      throw new Error("Cannot move a note into a trashed folder.");
     }
   }
 
@@ -289,7 +321,6 @@ export async function createLocalFolder(
     name: trimmedName,
     createdAt: timestamp,
     updatedAt: timestamp,
-    isArchived: false,
     isTrashed: false,
     syncStatus: "pending",
   };
@@ -302,7 +333,7 @@ export async function getLocalFolders(): Promise<LocalFolder[]> {
   const folders = await db.folders.toArray();
 
   return sortNewest(
-    folders.filter((folder) => !folder.isArchived && !folder.isTrashed),
+    folders.filter((folder) => !folder.isTrashed),
   );
 }
 
@@ -314,7 +345,7 @@ export async function renameLocalFolder(
   if (!trimmedName) throw new Error("Folder name cannot be empty.");
 
   const folder = await requireFolder(id);
-  if (folder.isArchived || folder.isTrashed) {
+  if (folder.isTrashed) {
     throw new Error("Restore the folder before renaming it.");
   }
 
@@ -354,33 +385,6 @@ export async function deleteLocalFolder(id: string): Promise<void> {
   });
 }
 
-export async function archiveLocalFolder(id: string): Promise<void> {
-  const folder = await requireFolder(id);
-  if (folder.isTrashed) throw new Error("Restore the folder from Trash first.");
-
-  const timestamp = now();
-
-  await db.transaction("rw", db.notes, db.folders, async () => {
-    await db.folders.update(id, {
-      isArchived: true,
-      updatedAt: timestamp,
-      syncStatus: "pending",
-    });
-
-    const notes = await db.notes.where("folderId").equals(id).toArray();
-
-    for (const note of notes) {
-      if (!note.isTrashed) {
-        await db.notes.update(note.id, {
-          isArchived: true,
-          updatedAt: timestamp,
-          syncStatus: "pending",
-        });
-      }
-    }
-  });
-}
-
 export async function trashLocalFolder(id: string): Promise<void> {
   await requireFolder(id);
 
@@ -389,7 +393,6 @@ export async function trashLocalFolder(id: string): Promise<void> {
   await db.transaction("rw", db.notes, db.folders, async () => {
     await db.folders.update(id, {
       isTrashed: true,
-      isArchived: false,
       updatedAt: timestamp,
       syncStatus: "pending",
     });
@@ -399,7 +402,6 @@ export async function trashLocalFolder(id: string): Promise<void> {
     for (const note of notes) {
       await db.notes.update(note.id, {
         isTrashed: true,
-        isArchived: false,
         trashedAt: timestamp,
         updatedAt: timestamp,
         syncStatus: "pending",
@@ -408,43 +410,9 @@ export async function trashLocalFolder(id: string): Promise<void> {
   });
 }
 
-export async function getArchivedFolders(): Promise<LocalFolder[]> {
-  const folders = await db.folders.toArray();
-  return sortNewest(
-    folders.filter((folder) => folder.isArchived && !folder.isTrashed),
-  );
-}
-
 export async function getTrashedFolders(): Promise<LocalFolder[]> {
   const folders = await db.folders.toArray();
   return sortNewest(folders.filter((folder) => folder.isTrashed));
-}
-
-export async function restoreLocalFolderFromArchive(
-  id: string,
-): Promise<void> {
-  const folder = await requireFolder(id);
-  if (folder.isTrashed) throw new Error("Restore the folder from Trash first.");
-
-  await db.transaction("rw", db.notes, db.folders, async () => {
-    await db.folders.update(id, {
-      isArchived: false,
-      updatedAt: now(),
-      syncStatus: "pending",
-    });
-
-    const notes = await db.notes.where("folderId").equals(id).toArray();
-
-    for (const note of notes) {
-      if (!note.isTrashed) {
-        await db.notes.update(note.id, {
-          isArchived: false,
-          updatedAt: now(),
-          syncStatus: "pending",
-        });
-      }
-    }
-  });
 }
 
 export async function restoreLocalFolderFromTrash(
@@ -455,7 +423,6 @@ export async function restoreLocalFolderFromTrash(
   await db.transaction("rw", db.notes, db.folders, async () => {
     await db.folders.update(id, {
       isTrashed: false,
-      isArchived: false,
       updatedAt: now(),
       syncStatus: "pending",
     });
@@ -465,7 +432,6 @@ export async function restoreLocalFolderFromTrash(
     for (const note of notes) {
       await db.notes.update(note.id, {
         isTrashed: false,
-        isArchived: false,
         trashedAt: null,
         updatedAt: now(),
         syncStatus: "pending",

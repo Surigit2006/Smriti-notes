@@ -6,10 +6,10 @@ import {
   useState,
 } from "react";
 import {
-  Archive,
   Check,
   ChevronLeft,
   ChevronRight,
+  FilePlus2,
   Folder,
   Pin,
   RotateCcw,
@@ -27,8 +27,8 @@ interface NoteContextMenuProps {
   onClose: () => void;
 
   onTogglePin: (note: LocalNote) => void;
-  onArchive: (note: LocalNote) => void;
   onTrash: (note: LocalNote) => void;
+  onCreateSubpage?: (note: LocalNote) => void;
 
   onRestoreFromTrash: (note: LocalNote) => void;
   onDeletePermanently: (note: LocalNote) => void;
@@ -55,8 +55,8 @@ export default function NoteContextMenu({
   y,
   onClose,
   onTogglePin,
-  onArchive,
   onTrash,
+  onCreateSubpage,
   onRestoreFromTrash,
   onDeletePermanently,
   folders = [],
@@ -100,7 +100,7 @@ export default function NoteContextMenu({
   }, [x, y, view, isMobile]);
 
   const collections = folders
-    .filter((folder) => !folder.isArchived && !folder.isTrashed)
+    .filter((folder) => !folder.isTrashed)
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const currentFolderId = note.folderId ?? null;
@@ -174,6 +174,17 @@ export default function NoteContextMenu({
     </>
   ) : (
     <>
+      {onCreateSubpage && (
+        <button
+          type="button"
+          onClick={() => run(() => onCreateSubpage(note))}
+          className={itemClass}
+        >
+          <FilePlus2 size={16} className={iconClass} />
+          <span>Add subpage</span>
+        </button>
+      )}
+
       <button
         type="button"
         onClick={() => run(() => onTogglePin(note))}
@@ -194,15 +205,6 @@ export default function NoteContextMenu({
           <ChevronRight size={14} className={iconClass} />
         </button>
       )}
-
-      <button
-        type="button"
-        onClick={() => run(() => onArchive(note))}
-        className={itemClass}
-      >
-        <Archive size={16} className={iconClass} />
-        <span>Archive</span>
-      </button>
 
       <div className="my-1 border-t border-[var(--border)]" />
 

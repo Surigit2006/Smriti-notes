@@ -14,8 +14,83 @@ import {
   TableHeader,
   TableCell,
 } from "@tiptap/extension-table";
+import { TableMap } from "@tiptap/pm/tables";
 
 import CodeBlockView from "./Codeblockview";
+import Link from "@tiptap/extension-link";
+import Youtube from "@tiptap/extension-youtube";
+import {
+  TableOfContents,
+  getHierarchicalIndexes,
+} from "@tiptap/extension-table-of-contents";
+import { ResizableImage } from "./extensions/ResizableImage";
+import { MediaEmbed } from "./extensions/MediaEmbed";
+import { BookmarkCard } from "./extensions/BookmarkCard";
+import { ExcalidrawBlock } from "./extensions/ExcalidrawBlock";
+import { PageLink } from "./extensions/PageLink";
+import { PageBlock } from "./extensions/PageBlock";
+
+// Patch prosemirror-tables known upstream bug (Tiptap Issue #7949 / PR #344)
+// where TableMap throws "RangeError: No cell with offset ... found" when reading irregular tables or selections
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function patchTableMap() {
+  if (typeof TableMap === "undefined" || !TableMap.prototype) return;
+
+  const proto = TableMap.prototype as any;
+  if (proto.__patchedRangeError) return;
+  proto.__patchedRangeError = true;
+
+  const originalFindCell = proto.findCell;
+  proto.findCell = function (pos: number) {
+    try {
+      return originalFindCell.call(this, pos);
+    } catch (err) {
+      if (err instanceof RangeError && err.message.includes("No cell with offset")) {
+        console.warn(`[TableMap] Gracefully recovered from: ${err.message}`);
+        for (let i = 0; i < this.map.length; i++) {
+          if (this.map[i] != null && this.map[i] !== 0) {
+            try {
+              return originalFindCell.call(this, this.map[i]);
+            } catch {}
+          }
+        }
+        return { left: 0, top: 0, right: 1, bottom: 1 };
+      }
+      throw err;
+    }
+  };
+
+  const originalColCount = proto.colCount;
+  proto.colCount = function (pos: number) {
+    try {
+      return originalColCount.call(this, pos);
+    } catch (err) {
+      if (err instanceof RangeError && err.message.includes("No cell with offset")) {
+        console.warn(`[TableMap] Gracefully recovered from: ${err.message}`);
+        return 0;
+      }
+      throw err;
+    }
+  };
+
+  const originalGet = (TableMap as any).get;
+  if (typeof originalGet === "function") {
+    (TableMap as any).get = function (table: any) {
+      try {
+        return originalGet.call(this, table);
+      } catch (err) {
+        if (err instanceof RangeError && err.message.includes("No cell with offset")) {
+          console.warn(`[TableMap.get] Gracefully recovered from: ${err.message}`);
+          return new TableMap(1, 1, [0], null);
+        }
+        throw err;
+      }
+    };
+  }
+}
+
+patchTableMap();
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 // Code block with a "Copy" button (custom React node view)
 const CopyableCodeBlock = CodeBlock.extend({
@@ -70,6 +145,12 @@ export const editorExtensions = [
       keepAttributes: false,
     },
 
+    // Themed drop cursor for moving nodes around
+    dropcursor: {
+      color: "var(--accent)",
+      width: 2,
+    },
+
     // Replaced by CopyableCodeBlock below
     codeBlock: false,
   }),
@@ -99,6 +180,7 @@ export const editorExtensions = [
 
   TextAlign.configure({
     types: ["heading", "paragraph"],
+    defaultAlignment: "left",
   }),
 
   TaskList,
@@ -113,4 +195,38 @@ export const editorExtensions = [
   TableRow,
   ColoredTableHeader,
   ColoredTableCell,
+
+  Link.configure({
+    openOnClick: false,
+    autolink: true,
+    defaultProtocol: "https",
+    HTMLAttributes: {
+      class:
+        "text-[var(--accent)] underline underline-offset-2 hover:opacity-80 transition-opacity cursor-pointer",
+      rel: "noopener noreferrer",
+      target: "_blank",
+    },
+  }),
+
+  Youtube.configure({
+    nocookie: true,
+    controls: true,
+    allowFullscreen: true,
+    modestBranding: true,
+  }),
+
+  TableOfContents.configure({
+    getIndex: getHierarchicalIndexes,
+    scrollParent: () =>
+      (typeof document !== "undefined"
+        ? (document.querySelector("[data-editor-scroll]") as HTMLElement | null)
+        : null) ?? (typeof window !== "undefined" ? window : ({} as Window)),
+  }),
+
+  MediaEmbed,
+  BookmarkCard,
+  ResizableImage,
+  ExcalidrawBlock,
+  PageLink,
+  PageBlock,
 ];

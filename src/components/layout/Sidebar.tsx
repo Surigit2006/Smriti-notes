@@ -10,11 +10,12 @@ import {
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
-  Archive,
   ChevronRight,
   FileText,
   Folder,
   FolderOpen,
+  Home,
+  LayoutGrid,
   LogIn,
   MoreHorizontal,
   PanelLeftClose,
@@ -34,7 +35,7 @@ interface SidebarProps {
   notes?: LocalNote[];
   trashedNotes?: LocalNote[];
   selectedNoteId: string | null;
-  activeView: "notes" | "archive" | "trash";
+  activeView: "home" | "notes" | "workbench" | "trash";
 
   onSelectNote: (note: LocalNote) => void;
   onContextMenu: (
@@ -42,7 +43,9 @@ interface SidebarProps {
     note: LocalNote,
   ) => void;
 
+  onShowHome?: () => void;
   onShowNotes: () => void;
+  onShowWorkbench?: () => void;
   onShowTrash: () => void;
   onNewNote?: (folderId?: string | null) => void;
 
@@ -53,12 +56,12 @@ interface SidebarProps {
   onCreateFolder?: (name: string) => Promise<void>;
   onRenameFolder?: (id: string, name: string) => Promise<void>;
   onDeleteFolder?: (id: string) => Promise<void>;
-  onArchiveFolder?: (id: string) => Promise<void>;
   onTrashFolder?: (id: string) => Promise<void>;
   onMoveNoteToFolder?: (
     noteId: string,
     folderId: string | null,
   ) => Promise<void>;
+  onCreateSubpage?: (parentId: string) => void;
 }
 
 /* ------------------------------ Style tokens ------------------------------ */
@@ -104,7 +107,9 @@ export default function Sidebar({
   activeView,
   onSelectNote,
   onContextMenu,
+  onShowHome,
   onShowNotes,
+  onShowWorkbench,
   onShowTrash,
   onNewNote,
   onSelectFolder,
@@ -112,6 +117,7 @@ export default function Sidebar({
   onRenameFolder,
   onDeleteFolder,
   onMoveNoteToFolder,
+  onCreateSubpage,
 }: SidebarProps) {
   const router = useRouter();
 
@@ -145,11 +151,11 @@ export default function Sidebar({
   const safeFolders = Array.isArray(folders) ? folders : [];
 
   const activeNotes = safeNotes.filter(
-    (note) => !note.isArchived && !note.isTrashed,
+    (note) => !note.isTrashed,
   );
 
   const collections = safeFolders
-    .filter((folder) => !folder.isArchived && !folder.isTrashed)
+    .filter((folder) => !folder.isTrashed)
     .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
 
   const collectionIds = new Set(collections.map((folder) => folder.id));
@@ -568,9 +574,11 @@ export default function Sidebar({
             <div className="ml-[17px] border-l border-[var(--border)] pb-1 pl-1.5 pt-0.5">
               <NoteList
                 notes={folderNotes}
+                allNotes={activeNotes}
                 selectedNoteId={activeView === "notes" ? selectedNoteId : null}
                 onSelectNote={onSelectNote}
                 onContextMenu={onContextMenu}
+                onCreateSubpage={onCreateSubpage}
                 onMoveNoteToFolder={onMoveNoteToFolder}
                 className="space-y-0.5"
                 emptyMessage="Drag notes here"
@@ -598,6 +606,36 @@ export default function Sidebar({
         </button>
 
         <div className="mt-6 flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={onShowHome ?? showAllNotes}
+            title="Home"
+            aria-label="Home"
+            className={`${railButton} ${
+              activeView === "home"
+                ? "bg-[var(--active)] text-[var(--foreground)]"
+                : ""
+            }`}
+          >
+            <Home size={18} />
+          </button>
+
+          {onShowWorkbench && (
+            <button
+              type="button"
+              onClick={onShowWorkbench}
+              title="Workbench"
+              aria-label="Workbench"
+              className={`${railButton} ${
+                activeView === "workbench"
+                  ? "bg-[var(--active)] text-[var(--foreground)]"
+                  : ""
+              }`}
+            >
+              <LayoutGrid size={18} />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={showAllNotes}
@@ -645,16 +683,6 @@ export default function Sidebar({
         <div className="mt-auto flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={() => router.push("/archive")}
-            title="Archive"
-            aria-label="Archive"
-            className={railButton}
-          >
-            <Archive size={18} />
-          </button>
-
-          <button
-            type="button"
             onClick={onShowTrash}
             title="Trash"
             aria-label="Trash"
@@ -687,7 +715,7 @@ export default function Sidebar({
       <div className="flex shrink-0 items-center justify-between px-4 pb-3 pt-4">
         <button
           type="button"
-          onClick={showAllNotes}
+          onClick={onShowHome ?? showAllNotes}
           className="truncate rounded-md text-left text-[15px] font-semibold tracking-tight"
         >
           Smriti Notes
@@ -704,7 +732,7 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* New note + search */}
+      {/* New note + Home + Search */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2">
         <button
           type="button"
@@ -714,8 +742,32 @@ export default function Sidebar({
           <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)]">
             <Plus size={14} />
           </span>
-          <span>New note</span>
+          <span>New page</span>
         </button>
+
+        <button
+          type="button"
+          onClick={onShowHome ?? showAllNotes}
+          className={`${navButton} ${
+            activeView === "home" ? activeStyle : inactiveStyle
+          }`}
+        >
+          <Home size={15} className="ml-1 shrink-0" />
+          <span>Home</span>
+        </button>
+
+        {onShowWorkbench && (
+          <button
+            type="button"
+            onClick={onShowWorkbench}
+            className={`${navButton} ${
+              activeView === "workbench" ? activeStyle : inactiveStyle
+            }`}
+          >
+            <LayoutGrid size={15} className="ml-1 shrink-0" />
+            <span>Workbench</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -787,6 +839,7 @@ export default function Sidebar({
                   onSelectNote={onSelectNote}
                   onContextMenu={onContextMenu}
                   onMoveNoteToFolder={onMoveNoteToFolder}
+                  flat
                   className="space-y-0.5"
                 />
               </section>
@@ -875,9 +928,11 @@ export default function Sidebar({
 
               <NoteList
                 notes={looseNotes}
+                allNotes={activeNotes}
                 selectedNoteId={activeView === "notes" ? selectedNoteId : null}
                 onSelectNote={onSelectNote}
                 onContextMenu={onContextMenu}
+                onCreateSubpage={onCreateSubpage}
                 onMoveNoteToFolder={onMoveNoteToFolder}
                 className="space-y-0.5"
                 emptyMessage={
@@ -893,17 +948,6 @@ export default function Sidebar({
 
       {/* Bottom navigation */}
       <div className="shrink-0 space-y-0.5 border-t border-[var(--border)] p-2">
-        <button
-          type="button"
-          onClick={() => router.push("/archive")}
-          className={`${navButton} ${
-            activeView === "archive" ? activeStyle : inactiveStyle
-          }`}
-        >
-          <Archive size={15} className="ml-1 shrink-0" />
-          <span>Archive</span>
-        </button>
-
         <button
           type="button"
           onClick={onShowTrash}

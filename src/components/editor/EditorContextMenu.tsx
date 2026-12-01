@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/react";
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   CheckSquare,
   Code,
@@ -10,6 +14,7 @@ import {
   Eraser,
   Highlighter,
   Italic,
+  Link2,
   List,
   ListOrdered,
   Minus,
@@ -17,6 +22,7 @@ import {
   Strikethrough,
   Trash2,
   Underline,
+  Unlink,
 } from "lucide-react";
 
 type EditorContextMenuProps = {
@@ -27,6 +33,7 @@ type EditorContextMenuProps = {
 };
 
 const SCREEN_PADDING = 8;
+const emptySubscribe = () => () => {};
 
 const menuItemClass =
   "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm " +
@@ -50,6 +57,11 @@ export default function EditorContextMenu({
   y,
   onClose,
 }: EditorContextMenuProps) {
+  const isMounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
 
@@ -85,12 +97,28 @@ export default function EditorContextMenu({
   }, [x, y]);
 
   useEffect(() => {
+    function handleMouseDown(event: MouseEvent) {
+      // Right-click will trigger contextmenu which repositions or closes the menu
+      if (event.button === 2) return;
+      if (menuRef.current?.contains(event.target as Node)) return;
+      onClose();
+    }
+
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
     }
 
+    document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", onClose);
+    window.addEventListener("scroll", onClose, true);
+
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", onClose);
+      window.removeEventListener("scroll", onClose, true);
+    };
   }, [onClose]);
 
   function run(action: () => void) {
@@ -138,31 +166,25 @@ export default function EditorContextMenu({
     onClose();
   }
 
-  return (
-    <>
-      <button
-        type="button"
-        aria-label="Close editor context menu"
-        className="fixed inset-0 z-[99] cursor-default"
-        onClick={onClose}
-      />
+  if (!isMounted) return null;
 
-      <div
-        ref={menuRef}
-        role="menu"
-        aria-label="Editor formatting menu"
-        className="fixed z-[100] w-60 overflow-y-auto rounded-xl border
-          border-[var(--border)] bg-[var(--surface)] p-1.5
-          text-[var(--foreground)] shadow-2xl"
-        style={{
-          left: position.left,
-          top: position.top,
-          // If the window is very short, scroll instead of cutting items off
-          maxHeight: `calc(100vh - ${SCREEN_PADDING * 2}px)`,
-        }}
-        onMouseDown={(event) => event.stopPropagation()}
-        onContextMenu={(event) => event.preventDefault()}
-      >
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="Editor formatting menu"
+      className="fixed z-[9999] w-60 overflow-y-auto rounded-xl border
+        border-[var(--border)] bg-[var(--surface)] p-1.5
+        text-[var(--foreground)] shadow-2xl"
+      style={{
+        left: position.left,
+        top: position.top,
+        // If the window is very short, scroll instead of cutting items off
+        maxHeight: `calc(100vh - ${SCREEN_PADDING * 2}px)`,
+      }}
+      onMouseDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.preventDefault()}
+    >
         <button
           type="button"
           role="menuitem"
@@ -209,6 +231,85 @@ export default function EditorContextMenu({
         >
           <Strikethrough className="h-4 w-4" />
           Strike
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            window.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "k",
+                metaKey: true,
+                ctrlKey: true,
+                bubbles: true,
+              }),
+            );
+          }}
+          className={menuItemClass}
+        >
+          <Link2 className="h-4 w-4" />
+          {editor.isActive("link") ? "Edit link" : "Add link"}
+        </button>
+
+        {editor.isActive("link") && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() =>
+              run(() =>
+                editor
+                  .chain()
+                  .focus()
+                  .extendMarkRange("link")
+                  .unsetLink()
+                  .run(),
+              )
+            }
+            className={menuItemClass}
+          >
+            <Unlink className="h-4 w-4" />
+            Remove link
+          </button>
+        )}
+
+        <div className={dividerClass} />
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() =>
+            run(() => editor.chain().focus().setTextAlign("left").run())
+          }
+          className={menuItemClass}
+        >
+          <AlignLeft className="h-4 w-4" />
+          Align left
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() =>
+            run(() => editor.chain().focus().setTextAlign("center").run())
+          }
+          className={menuItemClass}
+        >
+          <AlignCenter className="h-4 w-4" />
+          Align center
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() =>
+            run(() => editor.chain().focus().setTextAlign("right").run())
+          }
+          className={menuItemClass}
+        >
+          <AlignRight className="h-4 w-4" />
+          Align right
         </button>
 
         <div className={dividerClass} />
@@ -334,7 +435,7 @@ export default function EditorContextMenu({
           <Trash2 className="h-4 w-4" />
           Delete selection
         </button>
-      </div>
-    </>
+      </div>,
+    document.body,
   );
 }
