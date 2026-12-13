@@ -99,21 +99,33 @@ const CopyableCodeBlock = CodeBlock.extend({
   },
 });
 
+const SAFE_CSS_COLOR_RE =
+  /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|color-mix)\([^;{}<>\\]+\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,24})$/;
+
+function sanitizeCssColor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 120) return null;
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : null;
+}
+
 // Adds a saved background color to table cells
 const cellBackground = {
   backgroundColor: {
     default: null as string | null,
     parseHTML: (element: HTMLElement) =>
-      element.getAttribute("data-bg") ||
-      element.style.backgroundColor ||
-      null,
-    renderHTML: (attributes: Record<string, unknown>) =>
-      attributes.backgroundColor
+      sanitizeCssColor(
+        element.getAttribute("data-bg") || element.style.backgroundColor,
+      ),
+    renderHTML: (attributes: Record<string, unknown>) => {
+      const safeColor = sanitizeCssColor(attributes.backgroundColor);
+      return safeColor
         ? {
-            "data-bg": attributes.backgroundColor,
-            style: `background-color: ${attributes.backgroundColor}`,
+            "data-bg": safeColor,
+            style: `background-color: ${safeColor}`,
           }
-        : {},
+        : {};
+    },
   },
 };
 

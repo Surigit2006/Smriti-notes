@@ -1,6 +1,26 @@
 @import "tailwindcss";
 @import "prosemirror-view/style/prosemirror.css";
 
+@font-face {
+  font-family: "Virgil";
+  src: url("/fonts/Virgil-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.font-excalidraw-virgil {
+  font-family: "Virgil", "Comic Sans MS", cursive, sans-serif;
+}
+
+.font-excalidraw-sans {
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+}
+
+.font-excalidraw-mono {
+  font-family: var(--code-font);
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ========================================

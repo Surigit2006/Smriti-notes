@@ -2,9 +2,10 @@
 
 import type React from "react";
 import { useRef } from "react";
-import { FileText, MoreHorizontal } from "lucide-react";
+import { FileText, LayoutGrid, MoreHorizontal, PenTool } from "lucide-react";
 
 import type { LocalNote } from "@/database/dexie";
+import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 
 interface NoteCardProps {
   note: LocalNote;
@@ -116,14 +117,25 @@ export default function NoteCard({
             : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]",
         ].join(" ")}
       >
-        <FileText size={13} className="shrink-0 text-[var(--muted)]/75" />
+        {isWorkbenchSketchbook(note) ? (
+          <LayoutGrid size={13} className="shrink-0 text-[var(--accent)]" />
+        ) : isSketchbookNote(note) ? (
+          <PenTool size={13} className="shrink-0 text-[var(--accent)]" />
+        ) : (
+          <FileText size={13} className="shrink-0 text-[var(--muted)]/75" />
+        )}
 
         <span
           className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${
             selected ? "font-medium" : "font-normal"
           }`}
         >
-          {note.title?.trim() || "Untitled Page"}
+          {note.title?.trim() ||
+            (isWorkbenchSketchbook(note)
+              ? "Untitled Workbench"
+              : isSketchbookNote(note)
+                ? "Untitled Sketchbook"
+                : "Untitled Page")}
         </span>
       </div>
 

@@ -9,47 +9,94 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  ArrowRight,
   ArrowUpRight,
+  Circle,
+  Diamond,
   Eraser,
   ExternalLink,
-  File as FileIcon,
   FileText,
   Film,
   Globe,
+  Grid3x3,
   Hand,
+  Headphones,
   Highlighter,
   Image as ImageIcon,
+  Lasso,
+  LayoutGrid,
   Link2,
-  Maximize2,
+  Minimize2,
   Minus,
   MousePointer2,
   Pen,
+  PenTool,
   Plus,
+  Redo2,
   RotateCcw,
   Search,
+  Square,
   StickyNote,
   Trash2,
+  Type,
   Undo2,
   Upload,
   X,
 } from "lucide-react";
 
+import { SubpagesMenuButton } from "@/components/notes/SubpagesMenuButton";
 import type {
   LocalNote,
   LocalWorkbench,
+  NoteKind,
   StickyColor,
   WorkbenchCard,
   WorkbenchCardType,
   WorkbenchEdge,
+  WorkbenchFontFamily,
   WorkbenchStroke,
 } from "@/database/dexie";
-import { saveLocalAsset, useLocalAssetUrl } from "@/database/assets";
+import {
+  deleteLocalAsset,
+  getLocalAsset,
+  saveLocalAsset,
+  useLocalAssetUrl,
+} from "@/database/assets";
 import {
   classifyUrl,
   extractYouTubeVideoId,
   getYouTubeEmbedUrl,
   getYouTubeThumbnailUrl,
 } from "@/lib/media/urlParser";
+import { FileManagerTile } from "./fileTypeIcons";
+import { ExcalidrawStickyCard } from "./ExcalidrawStickyCard";
+import {
+  clampCardDimensions,
+  deriveMediaTitle,
+  findEmptyPosition,
+  getNextZIndex,
+  tidyUpCards,
+} from "./layoutHelpers";
+import {
+  getStrokeBounds,
+  SketchLayer,
+  type ResizeHandle,
+} from "./SketchLayer";
+import {
+  doesEraserSegmentHitStroke,
+  isStrokeInLasso,
+  translateStroke,
+  type Point,
+} from "@/components/drawing/lassoUtils";
+import { SketchbookPreviewSvg } from "@/components/drawing/SketchbookPreviewSvg";
+import {
+  isSketchbookNote,
+  parseSketchbookData,
+} from "@/lib/sketchbookHelpers";
+import {
+  WorkbenchContextMenu,
+  type WorkbenchContextMenuTarget,
+} from "./WorkbenchContextMenu";
 
 interface WorkbenchViewProps {
   workbenches: LocalWorkbench[];
@@ -65,9 +112,44 @@ interface WorkbenchViewProps {
   ) => void;
   onDeleteWorkbench: (id: string) => Promise<void>;
   onOpenNoteById: (noteId: string) => void;
+  onCreateSubpage?: (
+    parentId: string,
+    title?: string,
+    options?: { openAfterCreate?: boolean; kind?: NoteKind },
+  ) => Promise<LocalNote | null>;
+  onSwitchToNotebookMode?: (workbenchId: string) => void;
 }
 
-type ToolMode = "select" | "pan" | "connect" | "pen" | "highlighter" | "eraser";
+type ToolMode =
+  | "select"
+  | "lasso"
+  | "pan"
+  | "connect"
+  | "rect"
+  | "diamond"
+  | "ellipse"
+  | "arrow"
+  | "line"
+  | "pen"
+  | "highlighter"
+  | "text"
+  | "eraser";
+
+const WORKBENCH_TOOLS = [
+  { id: "select", label: "Select & Move", icon: MousePointer2 },
+  { id: "lasso", label: "Lasso Select", icon: Lasso },
+  { id: "pan", label: "Pan Canvas", icon: Hand },
+  { id: "connect", label: "Connect Cards", icon: ArrowUpRight },
+  { id: "rect", label: "Rectangle", icon: Square },
+  { id: "diamond", label: "Diamond", icon: Diamond },
+  { id: "ellipse", label: "Ellipse", icon: Circle },
+  { id: "arrow", label: "Arrow", icon: ArrowRight },
+  { id: "line", label: "Line", icon: Minus },
+  { id: "pen", label: "Draw (Pen)", icon: Pen },
+  { id: "highlighter", label: "Highlighter", icon: Highlighter },
+  { id: "text", label: "Text", icon: Type },
+  { id: "eraser", label: "Erase Stroke", icon: Eraser },
+] as const;
 
 const STROKE_COLORS = [
   "#e2e8f0",
@@ -105,46 +187,60 @@ const CARD_TINTS: Record<StickyColor, { bg: string; border: string }> = {
   },
 };
 
-function formatBytes(bytes?: number): string {
-  if (!bytes) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+function isShapeTool(
+  tool: ToolMode,
+): tool is "rect" | "diamond" | "ellipse" | "arrow" | "line" {
+  return (
+    tool === "rect" ||
+    tool === "diamond" ||
+    tool === "ellipse" ||
+    tool === "arrow" ||
+    tool === "line"
+  );
 }
 
-function pointsToSvgPath(points: Array<{ x: number; y: number }>): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    return `M ${points[0].x} ${points[0].y} L ${points[0].x + 0.1} ${points[0].y + 0.1}`;
+function isSafeExternalUrl(raw?: string): raw is string {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
   }
-  return points
-    .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-    .join(" ");
 }
 
 function AssetCardBody({
   card,
+  linkedNote,
   onUpdateCard,
   onOpenNoteById,
-  onPreviewPdf,
 }: {
   card: WorkbenchCard;
+  linkedNote?: LocalNote;
   onUpdateCard: (id: string, changes: Partial<WorkbenchCard>) => void;
   onOpenNoteById: (noteId: string) => void;
-  onPreviewPdf: (title: string, url: string) => void;
 }) {
   const { url: localUrl } = useLocalAssetUrl(card.assetId || null);
   const resolvedUrl = localUrl || card.url || "";
 
-  if (card.type === "sticky" || card.type === "note") {
+  if (card.type === "note") {
+    const isSketch = isSketchbookNote(linkedNote);
+    const sketchData = isSketch
+      ? parseSketchbookData(linkedNote?.sketchbookData)
+      : null;
+
     return (
       <div className="flex flex-1 flex-col gap-1.5 overflow-hidden">
+        {isSketch && sketchData && sketchData.strokes.length > 0 && (
+          <SketchbookPreviewSvg
+            strokes={sketchData.strokes}
+            className="h-24 w-full shrink-0 rounded-lg border border-[var(--border)]/60 bg-[var(--background)]/75"
+          />
+        )}
         <textarea
           value={card.content ?? ""}
           onChange={(e) => onUpdateCard(card.id, { content: e.target.value })}
-          placeholder={
-            card.type === "note" ? "Summary or case notes..." : "Write a note..."
-          }
+          placeholder={isSketch ? "Sketchbook notes..." : "Summary or case notes..."}
           onMouseDown={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           className="w-full flex-1 resize-none bg-transparent text-xs leading-relaxed text-[var(--foreground)] placeholder:text-[var(--muted)]/60 focus:outline-none"
@@ -157,7 +253,7 @@ function AssetCardBody({
             className="inline-flex w-fit items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)]/70 px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
             <ExternalLink className="h-3 w-3" />
-            Open Page
+            {isSketch ? "Open Sketchbook" : "Open Page"}
           </button>
         )}
       </div>
@@ -177,6 +273,28 @@ function AssetCardBody({
           />
         ) : (
           <ImageIcon className="h-6 w-6 text-[var(--muted)]" />
+        )}
+      </div>
+    );
+  }
+
+  if (card.type === "audio") {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-[var(--border)]/60 bg-[var(--background)]/50 p-3">
+        <div className="flex items-center gap-2 text-xs font-medium text-[var(--muted)]">
+          <Headphones className="h-4 w-4 text-[var(--accent)]" />
+          <span className="truncate">{card.title || "Audio Track"}</span>
+        </div>
+        {resolvedUrl ? (
+          <audio
+            controls
+            src={resolvedUrl}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="w-full"
+          />
+        ) : (
+          <span className="text-[11px] text-[var(--muted)]">Loading audio...</span>
         )}
       </div>
     );
@@ -215,66 +333,6 @@ function AssetCardBody({
     );
   }
 
-  if (card.type === "pdf" || card.type === "file") {
-    const isPdf =
-      card.type === "pdf" ||
-      card.mime === "application/pdf" ||
-      card.fileName?.toLowerCase().endsWith(".pdf");
-
-    return (
-      <div className="flex flex-1 flex-col justify-between gap-2">
-        <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 p-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--accent)]">
-            <FileIcon className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium text-[var(--foreground)]">
-              {card.fileName || card.title}
-            </p>
-            <p className="text-[11px] text-[var(--muted)]">
-              {isPdf ? "PDF Document" : card.mime || "File"}
-              {card.fileSize ? ` · ${formatBytes(card.fileSize)}` : ""}
-            </p>
-          </div>
-        </div>
-
-        <textarea
-          value={card.content ?? ""}
-          onChange={(e) => onUpdateCard(card.id, { content: e.target.value })}
-          placeholder="Add evidence notes..."
-          onMouseDown={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          rows={2}
-          className="w-full resize-none bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted)]/60 focus:outline-none"
-        />
-
-        {resolvedUrl && (
-          <div className="flex items-center gap-1.5">
-            {isPdf && (
-              <button
-                type="button"
-                onClick={() => onPreviewPdf(card.title, resolvedUrl)}
-                onMouseDown={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-[var(--accent)]"
-              >
-                <Maximize2 className="h-3 w-3" />
-                Preview PDF
-              </button>
-            )}
-            <a
-              href={resolvedUrl}
-              download={card.fileName || card.title}
-              onMouseDown={(e) => e.stopPropagation()}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:text-[var(--foreground)]"
-            >
-              Download
-            </a>
-          </div>
-        )}
-      </div>
-    );
-  }
-
   // Web Clipping / Article / Link
   const ytId = card.url ? extractYouTubeVideoId(card.url) : null;
   let domain = "";
@@ -297,7 +355,7 @@ function AssetCardBody({
 
       <div className="flex items-center gap-2 text-[11px] text-[var(--muted)]">
         <Globe className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">{domain || card.url || "Web Clipping"}</span>
+        <span className="truncate">{domain || "Web Clipping"}</span>
       </div>
 
       <textarea
@@ -310,7 +368,7 @@ function AssetCardBody({
         className="w-full flex-1 resize-none bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted)]/60 focus:outline-none"
       />
 
-      {card.url && (
+      {isSafeExternalUrl(card.url) && (
         <a
           href={card.url}
           target="_blank"
@@ -335,10 +393,15 @@ export default function WorkbenchView({
   onUpdateWorkbench,
   onDeleteWorkbench,
   onOpenNoteById,
+  onCreateSubpage,
+  onSwitchToNotebookMode,
 }: WorkbenchViewProps) {
   const [tool, setTool] = useState<ToolMode>("select");
   const [strokeColor, setStrokeColor] = useState(STROKE_COLORS[1]);
   const [strokeWidth, setStrokeWidth] = useState(3);
+  const [fillStyle, setFillStyle] = useState<"none" | "hachure" | "solid">("none");
+  const [strokeStyle, setStrokeStyle] = useState<"solid" | "dashed" | "dotted">("solid");
+  const [sketchFont, setSketchFont] = useState<WorkbenchFontFamily>("virgil");
 
   const [cards, setCards] = useState<WorkbenchCard[]>(
     activeWorkbench?.cards ?? [],
@@ -349,6 +412,7 @@ export default function WorkbenchView({
   const [strokes, setStrokes] = useState<WorkbenchStroke[]>(
     activeWorkbench?.strokes ?? [],
   );
+  const [redoStrokes, setRedoStrokes] = useState<WorkbenchStroke[]>([]);
   const [viewport, setViewport] = useState(
     activeWorkbench?.viewport ?? { x: 0, y: 0, zoom: 1 },
   );
@@ -362,10 +426,17 @@ export default function WorkbenchView({
     setCards(activeWorkbench?.cards ?? []);
     setEdges(activeWorkbench?.edges ?? []);
     setStrokes(activeWorkbench?.strokes ?? []);
+    setRedoStrokes([]);
     setViewport(activeWorkbench?.viewport ?? { x: 0, y: 0, zoom: 1 });
     setBoardTitle(activeWorkbench?.title ?? "Untitled Workbench");
   }
 
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [lassoPath, setLassoPath] = useState<Point[] | null>(null);
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
   const [pointerWorld, setPointerWorld] = useState<{
     x: number;
@@ -375,8 +446,33 @@ export default function WorkbenchView({
     null,
   );
   const [isDragOver, setIsDragOver] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [clipboardItem, setClipboardItem] = useState<
+    | { kind: "card"; card: WorkbenchCard }
+    | { kind: "stroke"; stroke: WorkbenchStroke }
+    | null
+  >(null);
 
-  // Modals
+  // Inline sketch text editor
+  const [editingText, setEditingText] = useState<{
+    x: number;
+    y: number;
+    value: string;
+  } | null>(null);
+
+  // Context Menu
+  const [contextMenu, setContextMenu] = useState<{
+    target: WorkbenchContextMenuTarget;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Modals & Pending Placement Coordinates
+  const [pendingInsertPos, setPendingInsertPos] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState("");
   const [linkTitleInput, setLinkTitleInput] = useState("");
@@ -385,12 +481,63 @@ export default function WorkbenchView({
   const [pdfPreview, setPdfPreview] = useState<{
     title: string;
     url: string;
+    revokeOnClose?: boolean;
   } | null>(null);
   const [editingEdge, setEditingEdge] = useState<WorkbenchEdge | null>(null);
+  const [renamingCard, setRenamingCard] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
+  const workbenchRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{
+    width: number;
+    height: number;
+  }>({ width: 0, height: 0 });
+  const prevCanvasSizeRef = useRef<{ width: number; height: number } | null>(
+    null,
+  );
+  const viewportRef = useRef(viewport);
+  useEffect(() => {
+    viewportRef.current = viewport;
+  }, [viewport]);
+  const activeTouchPointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map(),
+  );
+  const pinchStateRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
+
+  type WorkbenchPatch = Partial<
+    Pick<LocalWorkbench, "title" | "cards" | "edges" | "strokes" | "viewport">
+  >;
+  const pendingPatchesRef = useRef<Map<string, WorkbenchPatch>>(new Map());
+  const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
+  const onUpdateWorkbenchRef = useRef(onUpdateWorkbench);
+
+  useEffect(() => {
+    onUpdateWorkbenchRef.current = onUpdateWorkbench;
+  }, [onUpdateWorkbench]);
+
+  const cardsRef = useRef(cards);
+  const edgesRef = useRef(edges);
+  const strokesRef = useRef(strokes);
+  const redoStrokesRef = useRef(redoStrokes);
+  const clipboardItemRef = useRef(clipboardItem);
+
+  useEffect(() => {
+    cardsRef.current = cards;
+    edgesRef.current = edges;
+    strokesRef.current = strokes;
+    redoStrokesRef.current = redoStrokes;
+    clipboardItemRef.current = clipboardItem;
+  }, [cards, edges, strokes, redoStrokes, clipboardItem]);
   const panStateRef = useRef<{
     startX: number;
     startY: number;
@@ -411,26 +558,83 @@ export default function WorkbenchView({
     origW: number;
     origH: number;
   } | null>(null);
+  const dragStrokeRef = useRef<{
+    strokeId: string;
+    startX: number;
+    startY: number;
+    origStrokes: Map<string, WorkbenchStroke>;
+  } | null>(null);
+  const eraserLastPtRef = useRef<Point | null>(null);
+  const resizeStrokeRef = useRef<{
+    strokeId: string;
+    handle: ResizeHandle;
+    startX: number;
+    startY: number;
+    origStroke: WorkbenchStroke;
+  } | null>(null);
+
+  const flushBoardPersist = useCallback((boardId: string) => {
+    const patch = pendingPatchesRef.current.get(boardId);
+    if (!patch) return;
+    pendingPatchesRef.current.delete(boardId);
+    const timer = saveTimersRef.current.get(boardId);
+    if (timer) {
+      clearTimeout(timer);
+      saveTimersRef.current.delete(boardId);
+    }
+    onUpdateWorkbenchRef.current(boardId, patch);
+  }, []);
 
   const schedulePersist = useCallback(
-    (
-      next: Partial<
-        Pick<LocalWorkbench, "title" | "cards" | "edges" | "strokes" | "viewport">
-      >,
-    ) => {
+    (next: WorkbenchPatch) => {
       if (!activeWorkbench) return;
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       const id = activeWorkbench.id;
-      saveTimerRef.current = setTimeout(() => {
-        onUpdateWorkbench(id, next);
+      const existingPatch = pendingPatchesRef.current.get(id) ?? {};
+      pendingPatchesRef.current.set(id, { ...existingPatch, ...next });
+
+      const existingTimer = saveTimersRef.current.get(id);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      const timer = setTimeout(() => {
+        flushBoardPersist(id);
       }, 250);
+      saveTimersRef.current.set(id, timer);
     },
-    [activeWorkbench, onUpdateWorkbench],
+    [activeWorkbench, flushBoardPersist],
+  );
+
+  const hasActiveWorkbench = Boolean(activeWorkbench);
+
+  const applyViewport = useCallback(
+    (nextVp: { x: number; y: number; zoom: number }) => {
+      viewportRef.current = nextVp;
+      setViewport(nextVp);
+      schedulePersist({ viewport: nextVp });
+    },
+    [schedulePersist],
   );
 
   useEffect(() => {
+    const pendingPatches = pendingPatchesRef.current;
+    const timers = saveTimersRef.current;
+
+    const flushAllPending = () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+
+      const snapshot = new Map(pendingPatches);
+      pendingPatches.clear();
+      for (const [boardId, patch] of snapshot) {
+        onUpdateWorkbenchRef.current(boardId, patch);
+      }
+    };
+
+    window.addEventListener("pagehide", flushAllPending);
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      window.removeEventListener("pagehide", flushAllPending);
+      flushAllPending();
     };
   }, []);
 
@@ -446,13 +650,44 @@ export default function WorkbenchView({
     [viewport],
   );
 
+  const getViewportCenterWorld = useCallback(() => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 120, y: 120 };
+    return screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }, [screenToWorld]);
+
   const addCard = useCallback(
     (partial: Omit<WorkbenchCard, "id">) => {
-      const created: WorkbenchCard = {
-        id: crypto.randomUUID(),
-        ...partial,
-      };
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const clampedSize = rect
+        ? clampCardDimensions(
+            partial.width,
+            partial.height,
+            rect.width,
+            rect.height,
+            viewportRef.current.zoom,
+          )
+        : { width: partial.width, height: partial.height };
+
       setCards((prev) => {
+        const pos = findEmptyPosition(
+          prev,
+          clampedSize.width,
+          clampedSize.height,
+          {
+            x: partial.x,
+            y: partial.y,
+          },
+        );
+        const created: WorkbenchCard = {
+          id: crypto.randomUUID(),
+          ...partial,
+          width: clampedSize.width,
+          height: clampedSize.height,
+          x: pos.x,
+          y: pos.y,
+          zIndex: partial.zIndex ?? getNextZIndex(prev),
+        };
         const next = [...prev, created];
         schedulePersist({ cards: next });
         return next;
@@ -472,21 +707,59 @@ export default function WorkbenchView({
     [schedulePersist],
   );
 
-  const removeCard = useCallback(
+  const bringCardToFront = useCallback(
     (id: string) => {
-      setCards((prevCards) => {
-        const nextCards = prevCards.filter((c) => c.id !== id);
-        setEdges((prevEdges) => {
-          const nextEdges = prevEdges.filter(
-            (e) => e.fromCardId !== id && e.toCardId !== id,
-          );
-          schedulePersist({ cards: nextCards, edges: nextEdges });
-          return nextEdges;
-        });
-        return nextCards;
+      setCards((prev) => {
+        const nextZ = getNextZIndex(prev);
+        const target = prev.find((c) => c.id === id);
+        if (!target || (target.zIndex ?? 1) === nextZ - 1) return prev;
+        const next = prev.map((c) => (c.id === id ? { ...c, zIndex: nextZ } : c));
+        schedulePersist({ cards: next });
+        return next;
       });
     },
     [schedulePersist],
+  );
+
+  const sendCardToBack = useCallback(
+    (id: string) => {
+      setCards((prev) => {
+        const next = prev.map((c) => (c.id === id ? { ...c, zIndex: 0 } : c));
+        schedulePersist({ cards: next });
+        return next;
+      });
+    },
+    [schedulePersist],
+  );
+
+  const removeCard = useCallback(
+    (id: string) => {
+      const prevCards = cardsRef.current;
+      const removed = prevCards.find((c) => c.id === id);
+      const nextCards = prevCards.filter((c) => c.id !== id);
+      const nextEdges = edgesRef.current.filter(
+        (e) => e.fromCardId !== id && e.toCardId !== id,
+      );
+
+      cardsRef.current = nextCards;
+      edgesRef.current = nextEdges;
+      setCards(nextCards);
+      setEdges(nextEdges);
+      schedulePersist({ cards: nextCards, edges: nextEdges });
+
+      if (removed?.assetId) {
+        const assetStillUsed =
+          nextCards.some((c) => c.assetId === removed.assetId) ||
+          (clipboardItemRef.current?.kind === "card" &&
+            clipboardItemRef.current.card.assetId === removed.assetId);
+        if (!assetStillUsed) {
+          void deleteLocalAsset(removed.assetId);
+        }
+      }
+
+      if (selectedCardId === id) setSelectedCardId(null);
+    },
+    [schedulePersist, selectedCardId],
   );
 
   const addEdge = useCallback(
@@ -516,24 +789,394 @@ export default function WorkbenchView({
     [schedulePersist, strokeColor],
   );
 
+  const handleUndoStroke = useCallback(() => {
+    const prev = strokesRef.current;
+    if (prev.length === 0) return;
+    const last = prev[prev.length - 1];
+    const next = prev.slice(0, -1);
+    const nextRedo = [last, ...redoStrokesRef.current];
+    strokesRef.current = next;
+    redoStrokesRef.current = nextRedo;
+    setStrokes(next);
+    setRedoStrokes(nextRedo);
+    schedulePersist({ strokes: next });
+  }, [schedulePersist]);
+
+  const handleRedoStroke = useCallback(() => {
+    const prevRedo = redoStrokesRef.current;
+    if (prevRedo.length === 0) return;
+    const [first, ...rest] = prevRedo;
+    const next = [...strokesRef.current, first];
+    strokesRef.current = next;
+    redoStrokesRef.current = rest;
+    setStrokes(next);
+    setRedoStrokes(rest);
+    schedulePersist({ strokes: next });
+  }, [schedulePersist]);
+
+  const removeStroke = useCallback(
+    (id: string) => {
+      setStrokes((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        schedulePersist({ strokes: next });
+        return next;
+      });
+      if (selectedStrokeId === id) setSelectedStrokeId(null);
+    },
+    [schedulePersist, selectedStrokeId],
+  );
+
+  const updateStroke = useCallback(
+    (id: string, changes: Partial<WorkbenchStroke>) => {
+      setStrokes((prev) => {
+        const next = prev.map((s) => (s.id === id ? { ...s, ...changes } : s));
+        schedulePersist({ strokes: next });
+        return next;
+      });
+    },
+    [schedulePersist],
+  );
+
+  const bringStrokeToFront = useCallback(
+    (id: string) => {
+      setStrokes((prev) => {
+        const target = prev.find((s) => s.id === id);
+        if (!target) return prev;
+        const next = [...prev.filter((s) => s.id !== id), target];
+        schedulePersist({ strokes: next });
+        return next;
+      });
+    },
+    [schedulePersist],
+  );
+
+  const sendStrokeToBack = useCallback(
+    (id: string) => {
+      setStrokes((prev) => {
+        const target = prev.find((s) => s.id === id);
+        if (!target) return prev;
+        const next = [target, ...prev.filter((s) => s.id !== id)];
+        schedulePersist({ strokes: next });
+        return next;
+      });
+    },
+    [schedulePersist],
+  );
+
+  const duplicateStroke = useCallback(
+    (stroke: WorkbenchStroke, targetPos?: { x: number; y: number }) => {
+      const bounds = getStrokeBounds(stroke);
+      const dx = targetPos ? targetPos.x - bounds.x : 24;
+      const dy = targetPos ? targetPos.y - bounds.y : 24;
+      const copy: WorkbenchStroke = {
+        ...stroke,
+        id: crypto.randomUUID(),
+        x: stroke.x !== undefined ? stroke.x + dx : undefined,
+        y: stroke.y !== undefined ? stroke.y + dy : undefined,
+        endX: stroke.endX !== undefined ? stroke.endX + dx : undefined,
+        endY: stroke.endY !== undefined ? stroke.endY + dy : undefined,
+        points: stroke.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+        seed: Math.floor(Math.random() * 100000),
+      };
+      setStrokes((prev) => {
+        const next = [...prev, copy];
+        schedulePersist({ strokes: next });
+        return next;
+      });
+      setSelectedStrokeId(copy.id);
+      setSelectedCardId(null);
+    },
+    [schedulePersist],
+  );
+
+  const pasteAt = useCallback(
+    (x: number, y: number) => {
+      if (!clipboardItem) return;
+      if (clipboardItem.kind === "card") {
+        addCard({
+          ...clipboardItem.card,
+          x,
+          y,
+          title: `${clipboardItem.card.title} (Copy)`,
+        });
+      } else {
+        duplicateStroke(clipboardItem.stroke, { x, y });
+      }
+    },
+    [addCard, clipboardItem, duplicateStroke],
+  );
+
+  const zoomAtPoint = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      const currentVp = viewportRef.current;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const nextZoom = Math.min(2.5, Math.max(0.25, nextZoomRaw));
+      if (!rect) {
+        applyViewport({ ...currentVp, zoom: nextZoom });
+        return;
+      }
+      const cx = (clientX ?? rect.left + rect.width / 2) - rect.left;
+      const cy = (clientY ?? rect.top + rect.height / 2) - rect.top;
+      const worldX = (cx - currentVp.x) / currentVp.zoom;
+      const worldY = (cy - currentVp.y) / currentVp.zoom;
+      applyViewport({
+        x: cx - worldX * nextZoom,
+        y: cy - worldY * nextZoom,
+        zoom: nextZoom,
+      });
+    },
+    [applyViewport],
+  );
+
+  const fitToScreen = useCallback(() => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect || (cards.length === 0 && strokes.length === 0)) {
+        applyViewport({ x: 0, y: 0, zoom: 1 });
+        return;
+      }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const c of cards) {
+      minX = Math.min(minX, c.x);
+      minY = Math.min(minY, c.y);
+      maxX = Math.max(maxX, c.x + c.width);
+      maxY = Math.max(maxY, c.y + c.height);
+    }
+    for (const s of strokes) {
+      const b = getStrokeBounds(s);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.width);
+      maxY = Math.max(maxY, b.y + b.height);
+    }
+
+    const contentW = Math.max(100, maxX - minX);
+    const contentH = Math.max(100, maxY - minY);
+    const padding = 80;
+    const zoom = Math.min(
+      1.25,
+      Math.max(
+        0.25,
+        Math.min(
+          (rect.width - padding * 2) / contentW,
+          (rect.height - padding * 2) / contentH,
+        ),
+      ),
+    );
+    const cx = minX + contentW / 2;
+    const cy = minY + contentH / 2;
+    applyViewport({
+      x: rect.width / 2 - cx * zoom,
+      y: rect.height / 2 - cy * zoom,
+      zoom,
+    });
+  }, [applyViewport, cards, strokes]);
+
+  // Keyboard shortcuts: Spacebar pan, tool hotkeys, Copy/Paste/Duplicate, Undo/Redo, Delete
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedoStroke();
+        else handleUndoStroke();
+        return;
+      }
+
+      if (mod && key === "y") {
+        e.preventDefault();
+        handleRedoStroke();
+        return;
+      }
+
+      if (hasActiveWorkbench && mod && key === "0") {
+        e.preventDefault();
+        applyViewport({ x: 0, y: 0, zoom: 1 });
+        return;
+      }
+
+      if (hasActiveWorkbench && mod && (key === "=" || key === "+")) {
+        e.preventDefault();
+        zoomAtPoint(viewportRef.current.zoom + 0.15);
+        return;
+      }
+
+      if (hasActiveWorkbench && mod && (key === "-" || key === "_")) {
+        e.preventDefault();
+        zoomAtPoint(viewportRef.current.zoom - 0.15);
+        return;
+      }
+
+      if (e.shiftKey && (e.key === "!" || e.key === "1")) {
+        e.preventDefault();
+        fitToScreen();
+        return;
+      }
+
+      if (mod && key === "c") {
+        if (selectedCardId) {
+          const card = cards.find((c) => c.id === selectedCardId);
+          if (card) {
+            e.preventDefault();
+            setClipboardItem({ kind: "card", card });
+          }
+        } else if (selectedStrokeId) {
+          const stroke = strokes.find((s) => s.id === selectedStrokeId);
+          if (stroke) {
+            e.preventDefault();
+            setClipboardItem({ kind: "stroke", stroke });
+          }
+        }
+        return;
+      }
+
+      if (mod && key === "v" && clipboardItem) {
+        e.preventDefault();
+        const center = getViewportCenterWorld();
+        pasteAt(center.x, center.y);
+        return;
+      }
+
+      if (mod && key === "d") {
+        if (selectedCardId) {
+          const card = cards.find((c) => c.id === selectedCardId);
+          if (card) {
+            e.preventDefault();
+            addCard({
+              ...card,
+              x: card.x + 32,
+              y: card.y + 32,
+              title: `${card.title} (Copy)`,
+            });
+          }
+        } else if (selectedStrokeId) {
+          const stroke = strokes.find((s) => s.id === selectedStrokeId);
+          if (stroke) {
+            e.preventDefault();
+            duplicateStroke(stroke);
+          }
+        }
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedStrokeIds.size > 0) {
+          e.preventDefault();
+          setStrokes((prev) => {
+            const next = prev.filter((s) => !selectedStrokeIds.has(s.id));
+            schedulePersist({ strokes: next });
+            return next;
+          });
+          setSelectedStrokeIds(new Set());
+          setSelectedStrokeId(null);
+        } else if (selectedStrokeId) {
+          e.preventDefault();
+          removeStroke(selectedStrokeId);
+        } else if (selectedCardId) {
+          e.preventDefault();
+          removeCard(selectedCardId);
+        }
+        return;
+      }
+
+      if (!mod && !e.altKey) {
+        const toolShortcuts: Record<string, ToolMode> = {
+          v: "select",
+          "1": "select",
+          h: "pan",
+          c: "connect",
+          r: "rect",
+          d: "diamond",
+          o: "ellipse",
+          a: "arrow",
+          l: "line",
+          p: "pen",
+          t: "text",
+          e: "eraser",
+        };
+        const mapped = toolShortcuts[key];
+        if (mapped) {
+          setTool(mapped);
+          setConnectFromId(null);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        setSpacePressed(false);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [
+    addCard,
+    applyViewport,
+    cards,
+    clipboardItem,
+    duplicateStroke,
+    fitToScreen,
+    getViewportCenterWorld,
+    handleRedoStroke,
+    handleUndoStroke,
+    hasActiveWorkbench,
+    pasteAt,
+    removeCard,
+    removeStroke,
+    schedulePersist,
+    selectedCardId,
+    selectedStrokeId,
+    selectedStrokeIds,
+    strokes,
+    zoomAtPoint,
+  ]);
+
   const handleFilesDropOrUpload = useCallback(
     async (files: FileList | File[], worldPos?: { x: number; y: number }) => {
       if (!activeWorkbench) return;
-      const basePos = worldPos ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2);
+      const basePos = worldPos ?? getViewportCenterWorld();
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const asset = await saveLocalAsset(
-          `workbench_${activeWorkbench.id}`,
+          activeWorkbench.id,
           file,
           file.type || "application/octet-stream",
           file.name,
         );
 
         let type: WorkbenchCardType = "file";
-        let width = 280;
-        let height = 210;
+        let width = 124;
+        let height = 116;
 
+        const lowerName = file.name.toLowerCase();
         if (file.type.startsWith("image/")) {
           type = "image";
           width = 300;
@@ -543,21 +1186,33 @@ export default function WorkbenchView({
           width = 340;
           height = 240;
         } else if (
+          file.type.startsWith("audio/") ||
+          /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(lowerName)
+        ) {
+          type = "audio";
+          width = 320;
+          height = 156;
+        } else if (
           file.type === "application/pdf" ||
-          file.name.toLowerCase().endsWith(".pdf")
+          lowerName.endsWith(".pdf")
         ) {
           type = "pdf";
-          width = 290;
-          height = 220;
+          width = 124;
+          height = 116;
         }
+
+        const displayTitle =
+          type === "video" || type === "audio"
+            ? file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ")
+            : file.name;
 
         addCard({
           type,
-          x: basePos.x + i * 28,
-          y: basePos.y + i * 28,
+          x: basePos.x,
+          y: basePos.y,
           width,
           height,
-          title: file.name,
+          title: displayTitle,
           assetId: asset.id,
           mime: file.type,
           fileName: file.name,
@@ -565,29 +1220,130 @@ export default function WorkbenchView({
         });
       }
     },
-    [activeWorkbench, screenToWorld, addCard],
+    [activeWorkbench, getViewportCenterWorld, addCard],
   );
 
+  const commitTextStroke = useCallback(() => {
+    if (!editingText) return;
+    const trimmed = editingText.value.trim();
+    if (trimmed) {
+      const created: WorkbenchStroke = {
+        id: crypto.randomUUID(),
+        points: [],
+        color: strokeColor,
+        width: strokeWidth,
+        tool: "text",
+        x: editingText.x,
+        y: editingText.y,
+        text: trimmed,
+        fontFamily: sketchFont,
+        fontSize: strokeWidth === 2 ? 15 : strokeWidth === 7 ? 24 : 18,
+      };
+      setStrokes((prev) => {
+        const next = [...prev, created];
+        schedulePersist({ strokes: next });
+        return next;
+      });
+      setRedoStrokes([]);
+    }
+    setEditingText(null);
+  }, [editingText, schedulePersist, sketchFont, strokeColor, strokeWidth]);
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button === 1 || tool === "pan") {
+    if (e.button === 2 || activeTouchPointersRef.current.size >= 2) return;
+
+    if (editingText) {
+      commitTextStroke();
+      return;
+    }
+
+    if (
+      e.button === 1 ||
+      tool === "pan" ||
+      spacePressed ||
+      (e.pointerType === "touch" && tool === "select")
+    ) {
       e.preventDefault();
+      if (e.pointerType === "touch" && tool === "select") {
+        setSelectedCardId(null);
+        setSelectedStrokeId(null);
+      }
       panStateRef.current = {
         startX: e.clientX,
         startY: e.clientY,
-        originX: viewport.x,
-        originY: viewport.y,
+        originX: viewportRef.current.x,
+        originY: viewportRef.current.y,
       };
       return;
     }
 
+    if (tool === "select") {
+      setSelectedCardId(null);
+      setSelectedStrokeId(null);
+      setSelectedStrokeIds(new Set());
+      return;
+    }
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    if (tool === "lasso") {
+      setSelectedCardId(null);
+      setSelectedStrokeId(null);
+      setSelectedStrokeIds(new Set());
+      setLassoPath([pt]);
+      return;
+    }
+
+    if (tool === "eraser") {
+      eraserLastPtRef.current = pt;
+      const hit = strokesRef.current.filter((s) =>
+        doesEraserSegmentHitStroke(pt, pt, s, 10 / viewportRef.current.zoom),
+      );
+      if (hit.length > 0) {
+        const hitIds = new Set(hit.map((h) => h.id));
+        setStrokes((prev) => {
+          const next = prev.filter((s) => !hitIds.has(s.id));
+          schedulePersist({ strokes: next });
+          return next;
+        });
+      }
+      return;
+    }
+
+    if (tool === "text") {
+      e.preventDefault();
+      setEditingText({ x: pt.x, y: pt.y, value: "" });
+      return;
+    }
+
     if (tool === "pen" || tool === "highlighter") {
-      const pt = screenToWorld(e.clientX, e.clientY);
+      const pressure = e.pointerType === "pen" ? e.pressure || 0.5 : 0.5;
       setActiveStroke({
         id: crypto.randomUUID(),
         points: [pt],
+        pressures: e.pointerType === "pen" ? [pressure] : undefined,
         color: strokeColor,
         width: tool === "highlighter" ? strokeWidth * 4 : strokeWidth,
         tool,
+      });
+      return;
+    }
+
+    if (isShapeTool(tool)) {
+      setActiveStroke({
+        id: crypto.randomUUID(),
+        points: [],
+        color: strokeColor,
+        width: strokeWidth,
+        tool,
+        x: pt.x,
+        y: pt.y,
+        endX: pt.x,
+        endY: pt.y,
+        fillColor: strokeColor,
+        fillStyle,
+        strokeStyle,
+        roughness: 1.4,
       });
       return;
     }
@@ -606,13 +1362,11 @@ export default function WorkbenchView({
     if (panStateRef.current) {
       const dx = e.clientX - panStateRef.current.startX;
       const dy = e.clientY - panStateRef.current.startY;
-      const nextVp = {
-        ...viewport,
+      applyViewport({
+        ...viewportRef.current,
         x: panStateRef.current.originX + dx,
         y: panStateRef.current.originY + dy,
-      };
-      setViewport(nextVp);
-      schedulePersist({ viewport: nextVp });
+      });
       return;
     }
 
@@ -629,16 +1383,96 @@ export default function WorkbenchView({
       const dx = (e.clientX - startX) / viewport.zoom;
       const dy = (e.clientY - startY) / viewport.zoom;
       updateCard(cardId, {
-        width: Math.max(200, origW + dx),
-        height: Math.max(140, origH + dy),
+        width: Math.max(160, origW + dx),
+        height: Math.max(120, origH + dy),
       });
       return;
     }
 
+    if (resizeStrokeRef.current) {
+      const { strokeId, handle, startX, startY, origStroke } =
+        resizeStrokeRef.current;
+      const dx = (e.clientX - startX) / viewport.zoom;
+      const dy = (e.clientY - startY) / viewport.zoom;
+      const origBounds = getStrokeBounds(origStroke);
+      let left = origBounds.x;
+      let top = origBounds.y;
+      let right = origBounds.x + origBounds.width;
+      let bottom = origBounds.y + origBounds.height;
+
+      if (handle === "nw" || handle === "sw") left = Math.min(right - 12, left + dx);
+      if (handle === "ne" || handle === "se") right = Math.max(left + 12, right + dx);
+      if (handle === "nw" || handle === "ne") top = Math.min(bottom - 12, top + dy);
+      if (handle === "sw" || handle === "se") bottom = Math.max(top + 12, bottom + dy);
+
+      updateStroke(strokeId, {
+        x: left,
+        y: top,
+        endX: right,
+        endY: bottom,
+      });
+      return;
+    }
+
+    if (dragStrokeRef.current) {
+      const { startX, startY, origStrokes } = dragStrokeRef.current;
+      const dx = (e.clientX - startX) / viewport.zoom;
+      const dy = (e.clientY - startY) / viewport.zoom;
+      setStrokes((prev) => {
+        const next = prev.map((s) => {
+          const orig = origStrokes.get(s.id);
+          return orig ? translateStroke(orig, dx, dy) : s;
+        });
+        schedulePersist({ strokes: next });
+        return next;
+      });
+      return;
+    }
+
+    if (tool === "eraser" && eraserLastPtRef.current) {
+      const prevPt = eraserLastPtRef.current;
+      eraserLastPtRef.current = worldPt;
+      const radius = 10 / viewport.zoom;
+      const hitIds = new Set<string>();
+      for (const s of strokesRef.current) {
+        if (doesEraserSegmentHitStroke(prevPt, worldPt, s, radius)) {
+          hitIds.add(s.id);
+        }
+      }
+      if (hitIds.size > 0) {
+        setStrokes((prev) => {
+          const next = prev.filter((s) => !hitIds.has(s.id));
+          schedulePersist({ strokes: next });
+          return next;
+        });
+      }
+      return;
+    }
+
+    if (lassoPath) {
+      setLassoPath((prev) => (prev ? [...prev, worldPt] : null));
+      return;
+    }
+
     if (activeStroke) {
-      setActiveStroke((prev) =>
-        prev ? { ...prev, points: [...prev.points, worldPt] } : null,
-      );
+      if (isShapeTool(activeStroke.tool as ToolMode)) {
+        setActiveStroke((prev) =>
+          prev ? { ...prev, endX: worldPt.x, endY: worldPt.y } : null,
+        );
+      } else {
+        const pressure = e.pointerType === "pen" ? e.pressure || 0.5 : 0.5;
+        setActiveStroke((prev) =>
+          prev
+            ? {
+                ...prev,
+                points: [...prev.points, worldPt],
+                pressures: prev.pressures
+                  ? [...prev.pressures, pressure]
+                  : undefined,
+              }
+            : null,
+        );
+      }
     }
   };
 
@@ -646,36 +1480,352 @@ export default function WorkbenchView({
     panStateRef.current = null;
     dragCardRef.current = null;
     resizeCardRef.current = null;
+    dragStrokeRef.current = null;
+    resizeStrokeRef.current = null;
+    eraserLastPtRef.current = null;
+
+    if (lassoPath) {
+      const poly = lassoPath;
+      setLassoPath(null);
+      if (poly.length >= 3) {
+        const matched = new Set<string>();
+        for (const s of strokesRef.current) {
+          if (isStrokeInLasso(s, poly)) matched.add(s.id);
+        }
+        setSelectedStrokeIds(matched);
+        if (matched.size === 1) {
+          setSelectedStrokeId(Array.from(matched)[0]);
+        }
+      }
+      return;
+    }
 
     if (activeStroke) {
       const finished = activeStroke;
       setActiveStroke(null);
-      setStrokes((prev) => {
-        const next = [...prev, finished];
-        schedulePersist({ strokes: next });
-        return next;
-      });
+
+      // Ignore accidental zero-size shape clicks
+      const isTinyShape =
+        isShapeTool(finished.tool as ToolMode) &&
+        Math.hypot(
+          (finished.endX ?? 0) - (finished.x ?? 0),
+          (finished.endY ?? 0) - (finished.y ?? 0),
+        ) < 6;
+
+      if (!isTinyShape) {
+        setStrokes((prev) => {
+          const next = [...prev, finished];
+          schedulePersist({ strokes: next });
+          return next;
+        });
+        setRedoStrokes([]);
+      }
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
+  // Non-passive wheel & Safari gesture listeners so pinch-to-zoom / Ctrl+wheel
+  // zooms the workbench canvas instead of zooming the entire app.
+  useEffect(() => {
+    const workbenchEl = workbenchRef.current;
+    if (!workbenchEl) return;
+
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      const insideCanvas = Boolean(
+        canvasRef.current && target && canvasRef.current.contains(target),
+      );
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        if (!insideCanvas) return;
+        if (e.deltaY === 0) return;
+
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        const clampedDelta = Math.max(-30, Math.min(30, delta));
+        const factor = Math.exp(-clampedDelta * 0.004);
+        zoomAtPoint(viewportRef.current.zoom * factor, e.clientX, e.clientY);
+        return;
+      }
+
+      if (!insideCanvas) return;
+
+      // Allow scrolling inside overflowing card textareas without panning the canvas
+      const scrollableTextarea = target?.closest("textarea");
+      if (
+        scrollableTextarea &&
+        scrollableTextarea.scrollHeight > scrollableTextarea.clientHeight &&
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX)
+      ) {
+        return;
+      }
+
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.08 : 0.92;
-      const nextZoom = Math.min(2.5, Math.max(0.25, viewport.zoom * factor));
-      const nextVp = { ...viewport, zoom: nextZoom };
-      setViewport(nextVp);
-      schedulePersist({ viewport: nextVp });
-    } else {
-      const nextVp = {
-        ...viewport,
-        x: viewport.x - e.deltaX,
-        y: viewport.y - e.deltaY,
+      const currentVp = viewportRef.current;
+      applyViewport({
+        ...currentVp,
+        x: currentVp.x - e.deltaX,
+        y: currentVp.y - e.deltaY,
+      });
+    };
+
+    let lastGestureScale = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      lastGestureScale = 1;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & {
+        scale?: number;
+        clientX?: number;
+        clientY?: number;
       };
-      setViewport(nextVp);
-      schedulePersist({ viewport: nextVp });
+      if (!canvasRef.current?.contains(e.target as Node | null)) return;
+      const scale =
+        typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
+      const ratio = scale / lastGestureScale;
+      lastGestureScale = scale;
+      if (ratio !== 1) {
+        zoomAtPoint(viewportRef.current.zoom * ratio, ge.clientX, ge.clientY);
+      }
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      lastGestureScale = 1;
+    };
+
+    workbenchEl.addEventListener("wheel", onWheel, { passive: false });
+    workbenchEl.addEventListener("gesturestart", onGestureStart, {
+      passive: false,
+    });
+    workbenchEl.addEventListener("gesturechange", onGestureChange, {
+      passive: false,
+    });
+    workbenchEl.addEventListener("gestureend", onGestureEnd, {
+      passive: false,
+    });
+
+    return () => {
+      workbenchEl.removeEventListener("wheel", onWheel);
+      workbenchEl.removeEventListener("gesturestart", onGestureStart);
+      workbenchEl.removeEventListener("gesturechange", onGestureChange);
+      workbenchEl.removeEventListener("gestureend", onGestureEnd);
+    };
+  }, [hasActiveWorkbench, applyViewport, zoomAtPoint]);
+
+  const handleCanvasPointerDownCapture = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.pointerType !== "touch") return;
+    if ((e.target as HTMLElement | null)?.closest("[data-workbench-ui]")) {
+      return;
+    }
+    activeTouchPointersRef.current.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+    });
+    if (activeTouchPointersRef.current.size === 2) {
+      e.stopPropagation();
+      panStateRef.current = null;
+      dragCardRef.current = null;
+      resizeCardRef.current = null;
+      dragStrokeRef.current = null;
+      resizeStrokeRef.current = null;
+      setActiveStroke(null);
+
+      const pts = Array.from(activeTouchPointersRef.current.values());
+      pinchStateRef.current = {
+        dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+      };
     }
   };
+
+  const handleCanvasPointerMoveCapture = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (
+      e.pointerType !== "touch" ||
+      !activeTouchPointersRef.current.has(e.pointerId)
+    ) {
+      return;
+    }
+    activeTouchPointersRef.current.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+    });
+    if (activeTouchPointersRef.current.size !== 2 || !pinchStateRef.current) {
+      return;
+    }
+    e.stopPropagation();
+    const pts = Array.from(activeTouchPointersRef.current.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const midX = (pts[0].x + pts[1].x) / 2;
+    const midY = (pts[0].y + pts[1].y) / 2;
+    const rect = canvasRef.current?.getBoundingClientRect();
+
+    if (rect && pinchStateRef.current.dist > 0 && dist > 0) {
+      const currentVp = viewportRef.current;
+      const nextZoom = Math.min(
+        2.5,
+        Math.max(0.25, currentVp.zoom * (dist / pinchStateRef.current.dist)),
+      );
+      const prevMidLocalX = pinchStateRef.current.midX - rect.left;
+      const prevMidLocalY = pinchStateRef.current.midY - rect.top;
+      const newMidLocalX = midX - rect.left;
+      const newMidLocalY = midY - rect.top;
+      const worldX = (prevMidLocalX - currentVp.x) / currentVp.zoom;
+      const worldY = (prevMidLocalY - currentVp.y) / currentVp.zoom;
+      applyViewport({
+        x: newMidLocalX - worldX * nextZoom,
+        y: newMidLocalY - worldY * nextZoom,
+        zoom: nextZoom,
+      });
+    }
+
+    pinchStateRef.current = { dist, midX, midY };
+  };
+
+  const handleCanvasPointerEndCapture = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.pointerType !== "touch") return;
+    activeTouchPointersRef.current.delete(e.pointerId);
+    if (activeTouchPointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+  };
+
+  // Track canvas container dimensions across window resize, sidebar toggle, and orientation changes.
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+
+    const updateSize = (width: number, height: number) => {
+      const prev = prevCanvasSizeRef.current;
+      if (
+        prev &&
+        prev.width > 0 &&
+        prev.height > 0 &&
+        (prev.width !== width || prev.height !== height)
+      ) {
+        const dw = width - prev.width;
+        const dh = height - prev.height;
+        const nextVp = {
+          ...viewportRef.current,
+          x: viewportRef.current.x + dw / 2,
+          y: viewportRef.current.y + dh / 2,
+        };
+        viewportRef.current = nextVp;
+        setViewport(nextVp);
+      }
+      prevCanvasSizeRef.current = { width, height };
+      setCanvasSize({ width, height });
+    };
+
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      updateSize(entry.contentRect.width, entry.contentRect.height);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [hasActiveWorkbench]);
+
+  const handleTidyUp = useCallback(() => {
+    setCards((prev) => {
+      if (prev.length === 0) return prev;
+      const center = getViewportCenterWorld();
+      const visibleWorldW =
+        canvasSize.width > 0
+          ? canvasSize.width / Math.max(0.25, viewportRef.current.zoom)
+          : 1000;
+      const maxColumns =
+        visibleWorldW < 520
+          ? 1
+          : visibleWorldW < 820
+            ? 2
+            : visibleWorldW < 1100
+              ? 3
+              : 5;
+      const next = tidyUpCards(prev, center, 28, {
+        maxColumns,
+        centerOnAnchor: true,
+      });
+      schedulePersist({ cards: next });
+      return next;
+    });
+  }, [canvasSize.width, getViewportCenterWorld, schedulePersist]);
+
+  const closePdfPreview = useCallback(() => {
+    setPdfPreview((current) => {
+      if (current?.revokeOnClose) {
+        URL.revokeObjectURL(current.url);
+      }
+      return null;
+    });
+  }, []);
+
+  const handleOpenCardAction = useCallback(
+    async (card: WorkbenchCard) => {
+      if (card.noteId) {
+        onOpenNoteById(card.noteId);
+        return;
+      }
+
+      let resolvedUrl = isSafeExternalUrl(card.url) ? card.url : "";
+      let createdBlobUrl = false;
+      if (!resolvedUrl && card.assetId) {
+        const asset = await getLocalAsset(card.assetId);
+        if (asset?.blob) {
+          resolvedUrl = URL.createObjectURL(asset.blob);
+          createdBlobUrl = true;
+        }
+      }
+
+      if (!resolvedUrl) return;
+
+      const isPdf =
+        card.type === "pdf" ||
+        card.mime === "application/pdf" ||
+        card.fileName?.toLowerCase().endsWith(".pdf");
+
+      if (isPdf) {
+        setPdfPreview((prev) => {
+          if (prev?.revokeOnClose) URL.revokeObjectURL(prev.url);
+          return {
+            title: card.title || card.fileName || "PDF",
+            url: resolvedUrl,
+            revokeOnClose: createdBlobUrl,
+          };
+        });
+        return;
+      }
+
+      if (card.type === "file") {
+        const anchor = document.createElement("a");
+        anchor.href = resolvedUrl;
+        anchor.download = card.fileName || card.title || "file";
+        anchor.click();
+        if (createdBlobUrl) {
+          setTimeout(() => URL.revokeObjectURL(resolvedUrl), 1000);
+        }
+        return;
+      }
+
+      window.open(resolvedUrl, "_blank", "noopener,noreferrer");
+      if (createdBlobUrl) {
+        setTimeout(() => URL.revokeObjectURL(resolvedUrl), 10_000);
+      }
+    },
+    [onOpenNoteById],
+  );
 
   const cardMap = useMemo(
     () => new Map(cards.map((c) => [c.id, c])),
@@ -713,17 +1863,264 @@ export default function WorkbenchView({
   }
 
   const gridSize = 28 * viewport.zoom;
+  const showShapeOptions = isShapeTool(tool) || tool === "text";
+  const isBottomDock =
+    canvasSize.width > 0 &&
+    (canvasSize.width < 1024 || canvasSize.height < 640);
+
+  const shapeOptionsContent = showShapeOptions ? (
+    <div
+      className={`pointer-events-auto flex rounded-2xl border border-[var(--border)] bg-[var(--surface)]/95 p-2 text-[11px] shadow-xl backdrop-blur-md ${
+        isBottomDock
+          ? "max-w-full flex-wrap items-center justify-center gap-3 px-3"
+          : "flex-col gap-2"
+      }`}
+    >
+      {isShapeTool(tool) && (
+        <>
+          <div className={isBottomDock ? "flex items-center gap-1.5" : ""}>
+            <p
+              className={`text-[9px] font-semibold uppercase tracking-wider text-[var(--muted)] ${
+                isBottomDock ? "" : "mb-1"
+              }`}
+            >
+              Fill
+            </p>
+            <div className="flex gap-1">
+              {(["none", "hachure", "solid"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setFillStyle(f)}
+                  className={`rounded-md px-1.5 py-0.5 capitalize ${
+                    fillStyle === f
+                      ? "bg-[var(--accent)] text-[var(--accent-foreground)]"
+                      : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]"
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={isBottomDock ? "flex items-center gap-1.5" : ""}>
+            <p
+              className={`text-[9px] font-semibold uppercase tracking-wider text-[var(--muted)] ${
+                isBottomDock ? "" : "mb-1"
+              }`}
+            >
+              Stroke
+            </p>
+            <div className="flex gap-1">
+              {(["solid", "dashed", "dotted"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStrokeStyle(s)}
+                  className={`rounded-md px-1.5 py-0.5 capitalize ${
+                    strokeStyle === s
+                      ? "bg-[var(--accent)] text-[var(--accent-foreground)]"
+                      : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {tool === "text" && (
+        <div className={isBottomDock ? "flex items-center gap-1.5" : ""}>
+          <p
+            className={`text-[9px] font-semibold uppercase tracking-wider text-[var(--muted)] ${
+              isBottomDock ? "" : "mb-1"
+            }`}
+          >
+            Font
+          </p>
+          <div className="flex gap-1">
+            {(
+              [
+                { id: "virgil", label: "Hand" },
+                { id: "sans", label: "Sans" },
+                { id: "mono", label: "Mono" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setSketchFont(f.id)}
+                className={`rounded-md px-1.5 py-0.5 ${
+                  sketchFont === f.id
+                    ? "bg-[var(--accent)] text-[var(--accent-foreground)]"
+                    : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const toolRailButtons = (
+    <>
+      <div
+        className={`flex items-center gap-1 ${
+          isBottomDock ? "flex-wrap justify-center" : "flex-col"
+        }`}
+      >
+        {WORKBENCH_TOOLS.map((item) => {
+          const Icon = item.icon;
+          const active = tool === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              title={item.label}
+              aria-label={item.label}
+              onClick={() => {
+                setTool(item.id);
+                setConnectFromId(null);
+              }}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                active
+                  ? "bg-[var(--accent)] text-[var(--accent-foreground)]"
+                  : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        className={
+          isBottomDock
+            ? "hidden h-5 w-px bg-[var(--border)] sm:block"
+            : "my-0.5 h-px w-5 bg-[var(--border)]"
+        }
+      />
+
+      <div
+        className={`flex items-center gap-1.5 ${
+          isBottomDock ? "flex-wrap justify-center" : "flex-col"
+        }`}
+      >
+        {/* Color Swatches */}
+        <div
+          className={`flex items-center gap-1.5 ${
+            isBottomDock ? "flex-row" : "flex-col py-0.5"
+          }`}
+        >
+          {STROKE_COLORS.map((color) => (
+            <button
+              key={color}
+              type="button"
+              title="Stroke / Connector Color"
+              aria-label="Stroke / Connector Color"
+              onClick={() => setStrokeColor(color)}
+              style={{ backgroundColor: color }}
+              className={`h-3.5 w-3.5 rounded-full transition-transform hover:scale-125 ${
+                strokeColor === color
+                  ? "ring-2 ring-[var(--foreground)] ring-offset-1 ring-offset-[var(--surface)]"
+                  : "opacity-75"
+              }`}
+            />
+          ))}
+        </div>
+
+        <div
+          className={
+            isBottomDock
+              ? "h-4 w-px bg-[var(--border)]"
+              : "my-0.5 h-px w-5 bg-[var(--border)]"
+          }
+        />
+
+        {/* Stroke Width */}
+        <div
+          className={`flex items-center gap-1 ${
+            isBottomDock ? "flex-row" : "flex-col"
+          }`}
+        >
+          {[2, 4, 7].map((w) => (
+            <button
+              key={w}
+              type="button"
+              title={`Stroke width ${w}px`}
+              aria-label={`Stroke width ${w}px`}
+              onClick={() => setStrokeWidth(w)}
+              className={`flex h-6 w-6 items-center justify-center rounded-lg ${
+                strokeWidth === w
+                  ? "bg-[var(--active)]"
+                  : "hover:bg-[var(--hover)]"
+              }`}
+            >
+              <span
+                style={{ width: w + 3, height: w + 3 }}
+                className="rounded-full bg-[var(--foreground)]"
+              />
+            </button>
+          ))}
+        </div>
+
+        {(strokes.length > 0 || redoStrokes.length > 0) && (
+          <>
+            <div
+              className={
+                isBottomDock
+                  ? "h-4 w-px bg-[var(--border)]"
+                  : "my-0.5 h-px w-5 bg-[var(--border)]"
+              }
+            />
+            {strokes.length > 0 && (
+              <button
+                type="button"
+                title="Undo sketch (Ctrl+Z)"
+                aria-label="Undo sketch"
+                onClick={handleUndoStroke}
+                className="flex h-7 w-7 items-center justify-center rounded-xl text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {redoStrokes.length > 0 && (
+              <button
+                type="button"
+                title="Redo sketch (Ctrl+Shift+Z)"
+                aria-label="Redo sketch"
+                onClick={handleRedoStroke}
+                className="flex h-7 w-7 items-center justify-center rounded-xl text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
+    <div
+      ref={workbenchRef}
+      className="relative flex h-full flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
+    >
       {/* Top Workbench Bar */}
-      <div className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/95 px-3 py-2 backdrop-blur-md sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="z-30 flex flex-col gap-1.5 border-b border-[var(--border)] bg-[var(--surface)]/95 px-2.5 py-2 backdrop-blur-md sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <select
             value={activeWorkbench.id}
             onChange={(e) => onSelectWorkbench(e.target.value)}
             aria-label="Select workbench"
-            className="max-w-[160px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)] focus:outline-none"
+            className="max-w-[115px] shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)] focus:outline-none sm:max-w-[160px]"
           >
             {workbenches.map((wb) => (
               <option key={wb.id} value={wb.id}>
@@ -740,7 +2137,7 @@ export default function WorkbenchView({
               schedulePersist({ title: e.target.value });
             }}
             aria-label="Workbench title"
-            className="min-w-[120px] max-w-[220px] rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[var(--foreground)] hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none"
+            className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[var(--foreground)] hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none sm:w-44 sm:flex-initial md:w-52"
           />
 
           <button
@@ -749,34 +2146,33 @@ export default function WorkbenchView({
               void onCreateWorkbench(`Workbench ${workbenches.length + 1}`)
             }
             title="New Workbench"
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Board</span>
           </button>
         </div>
 
-        {/* Quick Add Cards */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Quick Add Cards & Arrange */}
+        <div className="hide-scrollbar flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible">
           <button
             type="button"
             onClick={() => {
-              const pt = screenToWorld(
-                window.innerWidth / 2 - 120,
-                window.innerHeight / 2 - 90,
-              );
+              const center = getViewportCenterWorld();
               addCard({
                 type: "sticky",
-                x: pt.x,
-                y: pt.y,
-                width: 240,
-                height: 180,
+                x: center.x - 120,
+                y: center.y - 90,
+                width: 230,
+                height: 190,
                 title: "Sticky Note",
                 content: "",
                 color: "amber",
+                fontFamily: "virgil",
+                fontSize: "md",
               });
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--hover)]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--hover)] sm:px-2.5 sm:text-xs"
           >
             <StickyNote className="h-3.5 w-3.5 text-amber-500" />
             Sticky
@@ -785,10 +2181,11 @@ export default function WorkbenchView({
           <button
             type="button"
             onClick={() => {
+              setPendingInsertPos(null);
               setPageSearch("");
               setPageModalOpen(true);
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--hover)]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--hover)] sm:px-2.5 sm:text-xs"
           >
             <FileText className="h-3.5 w-3.5 text-[var(--muted)]" />
             Page
@@ -797,33 +2194,70 @@ export default function WorkbenchView({
           <button
             type="button"
             onClick={() => {
+              setPendingInsertPos(null);
               setLinkUrlInput("");
               setLinkTitleInput("");
               setLinkModalOpen(true);
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-xs font-medium hover:bg-[var(--hover)]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--hover)] sm:px-2.5 sm:text-xs"
           >
             <Link2 className="h-3.5 w-3.5 text-[var(--muted)]" />
-            Web / Video
+            <span className="sm:hidden">Link</span>
+            <span className="hidden sm:inline">Web / Video</span>
           </button>
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-[var(--accent-foreground)] hover:opacity-90"
+            onClick={() => {
+              setPendingInsertPos(null);
+              fileInputRef.current?.click();
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-2 py-1 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 sm:px-2.5 sm:text-xs"
           >
             <Upload className="h-3.5 w-3.5" />
-            Files / PDF
+            <span className="sm:hidden">Files</span>
+            <span className="hidden sm:inline">Files / PDF</span>
           </button>
+
+          {cards.length > 1 && (
+            <button
+              type="button"
+              onClick={handleTidyUp}
+              title="Tidy up & arrange items cleanly"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)] sm:px-2.5 sm:text-xs"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Tidy</span>
+            </button>
+          )}
+
+          <SubpagesMenuButton
+            parentId={activeWorkbench.id}
+            notes={notes}
+            onOpenNoteById={onOpenNoteById}
+            onCreateSubpage={onCreateSubpage}
+          />
 
           <button
             type="button"
             onClick={() => void onDeleteWorkbench(activeWorkbench.id)}
-            title="Delete workbench"
-            className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-red-500"
+            title="Move workbench to Trash"
+            className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-red-500"
           >
             <Trash2 className="h-4 w-4" />
           </button>
+
+          {onSwitchToNotebookMode && (
+            <button
+              type="button"
+              onClick={() => onSwitchToNotebookMode(activeWorkbench.id)}
+              title="Open this Sketchbook in Notebook sheet mode"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] sm:px-2.5 sm:text-xs"
+            >
+              <PenTool className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Notebook</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -835,118 +2269,36 @@ export default function WorkbenchView({
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) {
-            void handleFilesDropOrUpload(e.target.files);
+            void handleFilesDropOrUpload(
+              e.target.files,
+              pendingInsertPos ?? undefined,
+            );
           }
+          setPendingInsertPos(null);
           e.target.value = "";
         }}
       />
 
-      {/* Left Floating Tool Rail (Reference Image Style) */}
-      <div className="absolute left-3 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/95 p-1.5 shadow-xl backdrop-blur-md">
-        {(
-          [
-            { id: "select", label: "Select & Move", icon: MousePointer2 },
-            { id: "pan", label: "Pan Canvas", icon: Hand },
-            { id: "connect", label: "Connect Cards", icon: ArrowUpRight },
-            { id: "pen", label: "Draw (Pen)", icon: Pen },
-            { id: "highlighter", label: "Highlighter", icon: Highlighter },
-            { id: "eraser", label: "Erase Stroke", icon: Eraser },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = tool === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              title={item.label}
-              onClick={() => {
-                setTool(item.id);
-                setConnectFromId(null);
-              }}
-              className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
-                active
-                  ? "bg-[var(--accent)] text-[var(--accent-foreground)]"
-                  : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-            </button>
-          );
-        })}
-
-        <div className="my-1 h-px w-5 bg-[var(--border)]" />
-
-        {/* Color Swatches */}
-        <div className="flex flex-col items-center gap-1.5 py-0.5">
-          {STROKE_COLORS.map((color) => (
-            <button
-              key={color}
-              type="button"
-              title="Stroke / Connector Color"
-              onClick={() => setStrokeColor(color)}
-              style={{ backgroundColor: color }}
-              className={`h-4 w-4 rounded-full transition-transform hover:scale-125 ${
-                strokeColor === color
-                  ? "ring-2 ring-[var(--foreground)] ring-offset-1 ring-offset-[var(--surface)]"
-                  : "opacity-75"
-              }`}
-            />
-          ))}
-        </div>
-
-        <div className="my-1 h-px w-5 bg-[var(--border)]" />
-
-        {/* Stroke Width */}
-        <div className="flex flex-col items-center gap-1">
-          {[2, 4, 7].map((w) => (
-            <button
-              key={w}
-              type="button"
-              title={`Stroke width ${w}px`}
-              onClick={() => setStrokeWidth(w)}
-              className={`flex h-6 w-6 items-center justify-center rounded-lg ${
-                strokeWidth === w
-                  ? "bg-[var(--active)]"
-                  : "hover:bg-[var(--hover)]"
-              }`}
-            >
-              <span
-                style={{ width: w + 3, height: w + 3 }}
-                className="rounded-full bg-[var(--foreground)]"
-              />
-            </button>
-          ))}
-        </div>
-
-        {strokes.length > 0 && (
-          <>
-            <div className="my-1 h-px w-5 bg-[var(--border)]" />
-            <button
-              type="button"
-              title="Undo last stroke"
-              onClick={() => {
-                setStrokes((prev) => {
-                  const next = prev.slice(0, -1);
-                  schedulePersist({ strokes: next });
-                  return next;
-                });
-              }}
-              className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-            >
-              <Undo2 className="h-4 w-4" />
-            </button>
-          </>
-        )}
-      </div>
-
       {/* Infinite Grid Canvas */}
       <div
         ref={canvasRef}
+        onPointerDownCapture={handleCanvasPointerDownCapture}
+        onPointerMoveCapture={handleCanvasPointerMoveCapture}
+        onPointerUpCapture={handleCanvasPointerEndCapture}
+        onPointerCancelCapture={handleCanvasPointerEndCapture}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
-        onWheel={handleWheel}
+        onPointerCancel={handleCanvasPointerUp}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const pt = screenToWorld(e.clientX, e.clientY);
+          setContextMenu({
+            target: { kind: "canvas", worldX: pt.x, worldY: pt.y },
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragOver(true);
@@ -968,35 +2320,47 @@ export default function WorkbenchView({
           if (droppedUrl) {
             const classified = classifyUrl(droppedUrl.trim());
             if (classified) {
+              const isAudio = classified.videoInfo?.provider === "audio";
+              const cardType: WorkbenchCardType = isAudio
+                ? "audio"
+                : classified.category === "video"
+                  ? "video"
+                  : classified.category === "image"
+                    ? "image"
+                    : "link";
+
               addCard({
-                type:
-                  classified.category === "video"
-                    ? "video"
-                    : classified.category === "image"
-                      ? "image"
-                      : "link",
+                type: cardType,
                 x: worldPt.x,
                 y: worldPt.y,
-                width: classified.category === "video" ? 320 : 280,
-                height: classified.category === "video" ? 220 : 190,
-                title: classified.url,
+                width: isAudio ? 320 : cardType === "video" ? 320 : 280,
+                height: isAudio ? 156 : cardType === "video" ? 220 : 190,
+                title: deriveMediaTitle(
+                  classified.url,
+                  undefined,
+                  isAudio ? "audio" : classified.category,
+                ),
                 url: classified.url,
               });
             }
           }
         }}
         style={{
-          backgroundImage: `linear-gradient(to right, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px)`,
+          backgroundImage: showGrid
+            ? `linear-gradient(to right, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px)`
+            : undefined,
           backgroundSize: `${gridSize}px ${gridSize}px`,
           backgroundPosition: `${viewport.x}px ${viewport.y}px`,
           cursor:
-            tool === "pan"
+            tool === "pan" || spacePressed
               ? "grab"
-              : tool === "pen" || tool === "highlighter"
-                ? "crosshair"
-                : "default",
+              : tool === "text"
+                ? "text"
+                : tool !== "select" && tool !== "connect"
+                  ? "crosshair"
+                  : "default",
         }}
-        className={`relative flex-1 overflow-hidden select-none ${
+        className={`relative min-h-0 min-w-0 flex-1 touch-none overflow-hidden select-none ${
           isDragOver ? "ring-2 ring-inset ring-[var(--accent)]" : ""
         }`}
       >
@@ -1008,7 +2372,7 @@ export default function WorkbenchView({
           }}
           className="absolute inset-0 overflow-visible"
         >
-          {/* SVG Layer: Edges & Freehand Strokes */}
+          {/* SVG Layer: Edges & Excalidraw Sketches */}
           <svg
             className="pointer-events-none absolute -left-[4000px] -top-[4000px] h-[8000px] w-[8000px] overflow-visible"
             viewBox="-4000 -4000 8000 8000"
@@ -1108,51 +2472,196 @@ export default function WorkbenchView({
               />
             )}
 
-            {/* Freehand Strokes */}
-            {strokes.map((stroke) => (
-              <path
-                key={stroke.id}
-                d={pointsToSvgPath(stroke.points)}
-                fill="none"
-                stroke={stroke.color}
-                strokeWidth={stroke.width}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeOpacity={stroke.tool === "highlighter" ? 0.35 : 0.95}
-                className={
-                  tool === "eraser"
-                    ? "pointer-events-auto cursor-pointer hover:opacity-30"
-                    : ""
+            {/* Native Excalidraw-style Rough.js & Perfect-Freehand Sketch Layer */}
+            <SketchLayer
+              strokes={strokes}
+              activeStroke={activeStroke}
+              selectedStrokeId={selectedStrokeId}
+              selectedStrokeIds={selectedStrokeIds}
+              lassoPath={lassoPath}
+              tool={tool}
+              onSelectStroke={(id) => {
+                setSelectedStrokeId(id);
+                setSelectedStrokeIds(id ? new Set([id]) : new Set());
+                setSelectedCardId(null);
+              }}
+              onEraseStroke={removeStroke}
+              onStartDragStroke={(e, stroke) => {
+                const origMap = new Map<string, WorkbenchStroke>();
+                if (
+                  selectedStrokeIds.has(stroke.id) &&
+                  selectedStrokeIds.size > 0
+                ) {
+                  for (const s of strokesRef.current) {
+                    if (selectedStrokeIds.has(s.id)) origMap.set(s.id, s);
+                  }
+                } else {
+                  setSelectedStrokeId(stroke.id);
+                  setSelectedStrokeIds(new Set([stroke.id]));
+                  origMap.set(stroke.id, stroke);
                 }
-                onClick={() => {
-                  if (tool !== "eraser") return;
-                  setStrokes((prev) => {
-                    const next = prev.filter((s) => s.id !== stroke.id);
-                    schedulePersist({ strokes: next });
-                    return next;
-                  });
-                }}
-              />
-            ))}
-
-            {activeStroke && (
-              <path
-                d={pointsToSvgPath(activeStroke.points)}
-                fill="none"
-                stroke={activeStroke.color}
-                strokeWidth={activeStroke.width}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeOpacity={activeStroke.tool === "highlighter" ? 0.35 : 0.95}
-              />
-            )}
+                dragStrokeRef.current = {
+                  strokeId: stroke.id,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origStrokes: origMap,
+                };
+              }}
+              onStartResizeStroke={(e, stroke, handle) => {
+                resizeStrokeRef.current = {
+                  strokeId: stroke.id,
+                  handle,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origStroke: stroke,
+                };
+              }}
+              onStrokeContextMenu={(e, stroke) => {
+                setContextMenu({
+                  target: { kind: "stroke", stroke },
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
+            />
           </svg>
+
+          {/* Inline Text Tool Input */}
+          {editingText && (
+            <textarea
+              autoFocus
+              value={editingText.value}
+              onChange={(e) =>
+                setEditingText((prev) =>
+                  prev ? { ...prev, value: e.target.value } : null,
+                )
+              }
+              onBlur={commitTextStroke}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
+                  e.preventDefault();
+                  commitTextStroke();
+                }
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              placeholder="Type here..."
+              style={{
+                left: editingText.x,
+                top: editingText.y,
+                color: strokeColor,
+                fontSize: strokeWidth === 2 ? 15 : strokeWidth === 7 ? 24 : 18,
+              }}
+              className={`absolute z-40 min-h-[36px] min-w-[160px] resize border border-dashed border-[var(--accent)] bg-transparent p-1 focus:outline-none ${
+                sketchFont === "virgil"
+                  ? "font-excalidraw-virgil"
+                  : sketchFont === "mono"
+                    ? "font-excalidraw-mono"
+                    : "font-excalidraw-sans"
+              }`}
+            />
+          )}
 
           {/* Cards Layer */}
           {cards.map((card) => {
-            const tint = card.color ? CARD_TINTS[card.color] : null;
             const isConnectSource = connectFromId === card.id;
+            const isSelected = selectedCardId === card.id;
 
+            const handleCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+              if (tool === "connect") {
+                e.stopPropagation();
+                if (!connectFromId) {
+                  setConnectFromId(card.id);
+                } else {
+                  addEdge(connectFromId, card.id);
+                  setConnectFromId(null);
+                }
+                return;
+              }
+              e.stopPropagation();
+              setSelectedCardId(card.id);
+              setSelectedStrokeId(null);
+            };
+
+            const handleCardPointerDown = (
+              e: React.PointerEvent<HTMLDivElement>,
+            ) => {
+              if (e.button === 2 || tool !== "select") return;
+              e.stopPropagation();
+              setSelectedCardId(card.id);
+              setSelectedStrokeId(null);
+              bringCardToFront(card.id);
+              dragCardRef.current = {
+                cardId: card.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: card.x,
+                origY: card.y,
+              };
+            };
+
+            const handleCardContextMenu = (
+              e: React.MouseEvent<HTMLDivElement>,
+            ) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setSelectedCardId(card.id);
+              setContextMenu({
+                target: { kind: "card", card },
+                x: e.clientX,
+                y: e.clientY,
+              });
+            };
+
+            // 1. File Manager Tile (PDF & All Generic/Code/Doc/Archive Files)
+            if (card.type === "file" || card.type === "pdf") {
+              return (
+                <FileManagerTile
+                  key={card.id}
+                  card={card}
+                  isSelected={isSelected}
+                  isConnectSource={isConnectSource}
+                  onPointerDown={handleCardPointerDown}
+                  onClick={handleCardClick}
+                  onContextMenu={handleCardContextMenu}
+                  onPreviewPdf={(title, url) => setPdfPreview({ title, url })}
+                />
+              );
+            }
+
+            // 2. Excalidraw-Style Sticky Note
+            if (card.type === "sticky") {
+              return (
+                <ExcalidrawStickyCard
+                  key={card.id}
+                  card={card}
+                  isSelected={isSelected}
+                  isConnectSource={isConnectSource}
+                  onPointerDown={handleCardPointerDown}
+                  onClick={handleCardClick}
+                  onContextMenu={handleCardContextMenu}
+                  onUpdateCard={updateCard}
+                  onRemoveCard={removeCard}
+                  onStartConnect={(id) => {
+                    setTool("connect");
+                    setConnectFromId(id);
+                  }}
+                  onResizePointerDown={(e) => {
+                    e.stopPropagation();
+                    resizeCardRef.current = {
+                      cardId: card.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origW: card.width,
+                      origH: card.height,
+                    };
+                  }}
+                />
+              );
+            }
+
+            // 3. Standard Cards (Note/Page, Image, Video, Audio, Link)
+            const tint = card.color ? CARD_TINTS[card.color] : null;
             return (
               <div
                 key={card.id}
@@ -1161,41 +2670,23 @@ export default function WorkbenchView({
                   top: card.y,
                   width: card.width,
                   height: card.height,
+                  zIndex: card.zIndex ?? 1,
                   backgroundColor: tint?.bg ?? "var(--surface)",
                   borderColor: isConnectSource
                     ? "var(--accent)"
-                    : tint?.border ?? "var(--border)",
+                    : isSelected
+                      ? "var(--accent)"
+                      : tint?.border ?? "var(--border)",
                 }}
-                onClick={(e) => {
-                  if (tool === "connect") {
-                    e.stopPropagation();
-                    if (!connectFromId) {
-                      setConnectFromId(card.id);
-                    } else {
-                      addEdge(connectFromId, card.id);
-                      setConnectFromId(null);
-                    }
-                  }
-                }}
-                className={`group absolute flex flex-col rounded-2xl border p-3 shadow-md transition-shadow hover:shadow-lg ${
+                onPointerDown={handleCardPointerDown}
+                onClick={handleCardClick}
+                onContextMenu={handleCardContextMenu}
+                className={`group absolute flex cursor-grab flex-col rounded-2xl border p-3 shadow-md transition-shadow hover:shadow-lg active:cursor-grabbing ${
                   isConnectSource ? "ring-2 ring-[var(--accent)]" : ""
                 }`}
               >
-                {/* Card Header (Drag Handle) */}
-                <div
-                  onPointerDown={(e) => {
-                    if (tool === "connect") return;
-                    e.stopPropagation();
-                    dragCardRef.current = {
-                      cardId: card.id,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      origX: card.x,
-                      origY: card.y,
-                    };
-                  }}
-                  className="mb-2 flex cursor-grab items-center justify-between gap-2 active:cursor-grabbing"
-                >
+                {/* Card Header */}
+                <div className="mb-2 flex items-center justify-between gap-2">
                   <input
                     type="text"
                     value={card.title}
@@ -1238,9 +2729,13 @@ export default function WorkbenchView({
                 {/* Card Body */}
                 <AssetCardBody
                   card={card}
+                  linkedNote={
+                    card.noteId
+                      ? notes.find((n) => n.id === card.noteId)
+                      : undefined
+                  }
                   onUpdateCard={updateCard}
                   onOpenNoteById={onOpenNoteById}
-                  onPreviewPdf={(title, url) => setPdfPreview({ title, url })}
                 />
 
                 {/* Bottom-Right Resize Handle */}
@@ -1265,14 +2760,19 @@ export default function WorkbenchView({
 
         {/* Empty Canvas Hint */}
         {cards.length === 0 && strokes.length === 0 && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-            <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)]/75 px-6 py-5 text-center backdrop-blur-sm">
-              <p className="text-sm font-medium text-[var(--foreground)]">
-                Drop files, PDFs, videos, images, or links anywhere
+          <div
+            className={`pointer-events-none absolute inset-0 flex items-center justify-center p-4 sm:p-6 ${
+              isBottomDock ? "pb-28" : ""
+            }`}
+          >
+            <div className="max-w-md rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)]/75 px-5 py-4 text-center backdrop-blur-sm sm:px-6 sm:py-5">
+              <p className="text-xs font-medium text-[var(--foreground)] sm:text-sm">
+                Drop files, PDFs, audio, videos, images, or links anywhere
               </p>
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                Use the top bar to add pages &amp; stickies, or the left rail to
-                connect cards and draw.
+              <p className="mt-1 text-[11px] text-[var(--muted)] sm:text-xs">
+                {isBottomDock
+                  ? "Use the bottom toolbar to sketch and connect items, or pinch to zoom."
+                  : "Right-click anywhere for the Workbench menu, or use the left rail to sketch and connect items."}
               </p>
             </div>
           </div>
@@ -1280,59 +2780,107 @@ export default function WorkbenchView({
 
         {/* Connect Mode Banner */}
         {tool === "connect" && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1 text-xs font-medium shadow-md">
+          <div
+            className={`pointer-events-none absolute z-30 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11px] font-medium shadow-md sm:px-3.5 sm:text-xs ${
+              isBottomDock
+                ? "left-2.5 top-2.5"
+                : "left-1/2 top-3 -translate-x-1/2"
+            }`}
+          >
             {connectFromId
               ? "Click a target card to connect"
               : "Click a source card to start connecting"}
           </div>
         )}
 
-        {/* Bottom-Right Zoom Controls */}
-        <div className="absolute bottom-3 right-3 z-30 flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 p-1 text-xs shadow-lg backdrop-blur-md">
+        {/* Adaptive Floating Tool Rail (Left vertical on desktop, Bottom non-scrolling dock on mobile & tablet) */}
+        <div
+          data-workbench-ui="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={
+            isBottomDock
+              ? "pointer-events-none absolute bottom-[calc(0.625rem+env(safe-area-inset-bottom))] left-2 right-2 z-30 flex flex-col items-center gap-2"
+              : "pointer-events-none absolute left-3 top-1/2 z-30 flex -translate-y-1/2 items-center gap-2"
+          }
+        >
+          {isBottomDock && shapeOptionsContent}
+
+          <div
+            className={`pointer-events-auto flex items-center rounded-2xl border border-[var(--border)] bg-[var(--surface)]/95 shadow-xl backdrop-blur-md ${
+              isBottomDock
+                ? "max-w-full flex-wrap justify-center gap-1.5 px-2 py-1.5"
+                : "flex-col gap-1 p-1.5"
+            }`}
+          >
+            {toolRailButtons}
+          </div>
+
+          {!isBottomDock && shapeOptionsContent}
+        </div>
+
+        {/* Adaptive Zoom Controls (Top-right on mobile/tablet, Bottom-right on desktop) */}
+        <div
+          data-workbench-ui="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute right-2.5 z-30 flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 p-1 text-xs shadow-lg backdrop-blur-md sm:right-3 sm:gap-1 ${
+            isBottomDock ? "top-2.5" : "bottom-3"
+          }`}
+        >
           <button
             type="button"
             title="Zoom out"
-            onClick={() => {
-              const nextVp = {
-                ...viewport,
-                zoom: Math.max(0.25, viewport.zoom - 0.15),
-              };
-              setViewport(nextVp);
-              schedulePersist({ viewport: nextVp });
-            }}
+            onClick={() => zoomAtPoint(viewport.zoom - 0.15)}
             className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
 
-          <span className="min-w-[42px] text-center text-[11px] font-medium tabular-nums">
+          <button
+            type="button"
+            title="Reset zoom to 100% (Ctrl+0)"
+            onClick={() => applyViewport({ x: 0, y: 0, zoom: 1 })}
+            className="min-w-[42px] rounded-lg px-1 py-1 text-center text-[11px] font-medium tabular-nums hover:bg-[var(--hover)]"
+          >
             {Math.round(viewport.zoom * 100)}%
-          </span>
+          </button>
 
           <button
             type="button"
             title="Zoom in"
-            onClick={() => {
-              const nextVp = {
-                ...viewport,
-                zoom: Math.min(2.5, viewport.zoom + 0.15),
-              };
-              setViewport(nextVp);
-              schedulePersist({ viewport: nextVp });
-            }}
+            onClick={() => zoomAtPoint(viewport.zoom + 0.15)}
             className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
 
+          <div className="mx-0.5 h-4 w-px bg-[var(--border)]" />
+
+          <button
+            type="button"
+            title="Fit to screen (Shift+1)"
+            onClick={fitToScreen}
+            className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            title={showGrid ? "Hide grid" : "Show grid"}
+            onClick={() => setShowGrid((g) => !g)}
+            className={`rounded-lg p-1.5 transition-colors ${
+              showGrid
+                ? "text-[var(--foreground)] hover:bg-[var(--hover)]"
+                : "text-[var(--muted)]/50 hover:bg-[var(--hover)]"
+            }`}
+          >
+            <Grid3x3 className="h-3.5 w-3.5" />
+          </button>
+
           <button
             type="button"
             title="Reset view"
-            onClick={() => {
-              const nextVp = { x: 0, y: 0, zoom: 1 };
-              setViewport(nextVp);
-              schedulePersist({ viewport: nextVp });
-            }}
+            onClick={() => applyViewport({ x: 0, y: 0, zoom: 1 })}
             className="rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -1340,7 +2888,148 @@ export default function WorkbenchView({
         </div>
       </div>
 
-      {/* Add Web Clipping / Video URL Modal */}
+      {/* Workbench Right-Click Context Menu */}
+      {contextMenu && (
+        <WorkbenchContextMenu
+          target={contextMenu.target}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          hasStrokes={strokes.length > 0}
+          hasCards={cards.length > 0}
+          hasClipboard={Boolean(clipboardItem)}
+          showGrid={showGrid}
+          onClose={() => setContextMenu(null)}
+          onAddStickyAt={(x, y) => {
+            addCard({
+              type: "sticky",
+              x,
+              y,
+              width: 230,
+              height: 190,
+              title: "Sticky Note",
+              content: "",
+              color: "amber",
+              fontFamily: "virgil",
+              fontSize: "md",
+            });
+          }}
+          onAddTextAt={(x, y) => {
+            setTool("text");
+            setEditingText({ x, y, value: "" });
+          }}
+          onOpenPageModal={(pos) => {
+            setPendingInsertPos(pos);
+            setPageSearch("");
+            setPageModalOpen(true);
+          }}
+          onOpenLinkModal={(pos) => {
+            setPendingInsertPos(pos);
+            setLinkUrlInput("");
+            setLinkTitleInput("");
+            setLinkModalOpen(true);
+          }}
+          onTriggerUpload={(pos) => {
+            setPendingInsertPos(pos);
+            fileInputRef.current?.click();
+          }}
+          onPasteAt={pasteAt}
+          onTidyUpCards={handleTidyUp}
+          onFitToScreen={fitToScreen}
+          onResetView={() => applyViewport({ x: 0, y: 0, zoom: 1 })}
+          onToggleGrid={() => setShowGrid((g) => !g)}
+          onClearSketches={() => {
+            setStrokes([]);
+            setRedoStrokes([]);
+            setSelectedStrokeId(null);
+            schedulePersist({ strokes: [] });
+          }}
+          onOpenCard={(card) => void handleOpenCardAction(card)}
+          onRenameCard={(card) =>
+            setRenamingCard({ id: card.id, title: card.title })
+          }
+          onCopyCard={(card) => setClipboardItem({ kind: "card", card })}
+          onDuplicateCard={(card) => {
+            addCard({
+              ...card,
+              x: card.x + 32,
+              y: card.y + 32,
+              title: `${card.title} (Copy)`,
+            });
+          }}
+          onChangeCardColor={(cardId, color) => updateCard(cardId, { color })}
+          onChangeCardFont={(cardId, fontFamily) =>
+            updateCard(cardId, { fontFamily })
+          }
+          onStartConnectCard={(cardId) => {
+            setTool("connect");
+            setConnectFromId(cardId);
+          }}
+          onBringToFront={bringCardToFront}
+          onSendToBack={sendCardToBack}
+          onDeleteCard={removeCard}
+          onCopyStroke={(stroke) =>
+            setClipboardItem({ kind: "stroke", stroke })
+          }
+          onDuplicateStroke={(stroke) => duplicateStroke(stroke)}
+          onUpdateStroke={updateStroke}
+          onBringStrokeToFront={bringStrokeToFront}
+          onSendStrokeToBack={sendStrokeToBack}
+          onDeleteStroke={removeStroke}
+        />
+      )}
+
+      {/* Rename Card Modal */}
+      {renamingCard &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setRenamingCard(null);
+            }}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (renamingCard.title.trim()) {
+                  updateCard(renamingCard.id, {
+                    title: renamingCard.title.trim(),
+                  });
+                }
+                setRenamingCard(null);
+              }}
+              className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-[var(--foreground)] shadow-2xl"
+            >
+              <h3 className="text-sm font-semibold">Rename Item</h3>
+              <input
+                type="text"
+                autoFocus
+                value={renamingCard.title}
+                onChange={(e) =>
+                  setRenamingCard({ ...renamingCard, title: e.target.value })
+                }
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenamingCard(null)}
+                  className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--hover)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-foreground)] hover:opacity-90"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
+      {/* Add Web Clipping / Video / Audio URL Modal */}
       {linkModalOpen &&
         createPortal(
           <div
@@ -1354,31 +3043,38 @@ export default function WorkbenchView({
                 e.preventDefault();
                 const classified = classifyUrl(linkUrlInput);
                 if (!classified) return;
-                const pt = screenToWorld(
-                  window.innerWidth / 2 - 150,
-                  window.innerHeight / 2 - 110,
-                );
+                const pt =
+                  pendingInsertPos ?? getViewportCenterWorld();
+                const isAudio = classified.videoInfo?.provider === "audio";
+                const cardType: WorkbenchCardType = isAudio
+                  ? "audio"
+                  : classified.category === "video"
+                    ? "video"
+                    : classified.category === "image"
+                      ? "image"
+                      : "link";
+
                 addCard({
-                  type:
-                    classified.category === "video"
-                      ? "video"
-                      : classified.category === "image"
-                        ? "image"
-                        : "link",
-                  x: pt.x,
-                  y: pt.y,
-                  width: classified.category === "video" ? 320 : 280,
-                  height: classified.category === "video" ? 230 : 200,
-                  title: linkTitleInput.trim() || classified.url,
+                  type: cardType,
+                  x: pendingInsertPos ? pt.x : pt.x - 150,
+                  y: pendingInsertPos ? pt.y : pt.y - 110,
+                  width: isAudio ? 320 : cardType === "video" ? 320 : 280,
+                  height: isAudio ? 156 : cardType === "video" ? 230 : 200,
+                  title: deriveMediaTitle(
+                    classified.url,
+                    linkTitleInput,
+                    isAudio ? "audio" : classified.category,
+                  ),
                   url: classified.url,
                 });
+                setPendingInsertPos(null);
                 setLinkModalOpen(false);
               }}
               className="w-full max-w-md space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 text-[var(--foreground)] shadow-2xl"
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold">
-                  Add Web Clipping / Video / Article
+                  Add Web Clipping / Video / Audio
                 </h3>
                 <button
                   type="button"
@@ -1403,7 +3099,7 @@ export default function WorkbenchView({
                 type="text"
                 value={linkTitleInput}
                 onChange={(e) => setLinkTitleInput(e.target.value)}
-                placeholder="Label / Title (optional)"
+                placeholder="Title (optional — shown instead of link)"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
               />
 
@@ -1467,14 +3163,12 @@ export default function WorkbenchView({
                       key={page.id}
                       type="button"
                       onClick={() => {
-                        const pt = screenToWorld(
-                          window.innerWidth / 2 - 130,
-                          window.innerHeight / 2 - 90,
-                        );
+                        const pt =
+                          pendingInsertPos ?? getViewportCenterWorld();
                         addCard({
                           type: "note",
-                          x: pt.x,
-                          y: pt.y,
+                          x: pendingInsertPos ? pt.x : pt.x - 130,
+                          y: pendingInsertPos ? pt.y : pt.y - 90,
                           width: 260,
                           height: 180,
                           title: page.title?.trim() || "Untitled Page",
@@ -1482,13 +3176,21 @@ export default function WorkbenchView({
                           noteId: page.id,
                           color: "sky",
                         });
+                        setPendingInsertPos(null);
                         setPageModalOpen(false);
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs hover:bg-[var(--hover)]"
                     >
-                      <FileText className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                      {isSketchbookNote(page) ? (
+                        <PenTool className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      ) : (
+                        <FileText className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                      )}
                       <span className="truncate font-medium">
-                        {page.title?.trim() || "Untitled Page"}
+                        {page.title?.trim() ||
+                          (isSketchbookNote(page)
+                            ? "Untitled Sketchbook"
+                            : "Untitled Page")}
                       </span>
                     </button>
                   ))
@@ -1577,17 +3279,17 @@ export default function WorkbenchView({
           <div
             className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
             onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setPdfPreview(null);
+              if (e.target === e.currentTarget) closePdfPreview();
             }}
           >
-            <div className="flex h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] shadow-2xl">
+            <div className="flex h-[85dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] shadow-2xl">
               <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2.5">
                 <span className="truncate text-sm font-semibold">
                   {pdfPreview.title}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setPdfPreview(null)}
+                  onClick={closePdfPreview}
                   className="rounded-lg p-1 text-[var(--muted)] hover:bg-[var(--hover)]"
                 >
                   <X className="h-4 w-4" />

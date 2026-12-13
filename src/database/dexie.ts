@@ -1,17 +1,37 @@
 import Dexie, { type Table } from "dexie";
 
+export type NoteKind = "note" | "sketchbook";
+
+export type SketchbookMode = "notebook" | "workbench";
+
+export type SketchbookPaperTemplate = "blank" | "ruled" | "grid" | "dotted";
+
+export type SketchbookLayoutMode = "vertical" | "two-column" | "infinite";
+
+export interface SketchbookSheet {
+  id: string;
+  width: number;
+  height: number;
+  template: SketchbookPaperTemplate;
+  backgroundColor?: string;
+  backgroundAssetId?: string | null;
+}
+
 export interface LocalNote {
   id: string;
   folderId: string | null;
   parentId?: string | null;
   title: string;
   content: string;
+  kind?: NoteKind;
+  sketchbookData?: string;
   isPinned: boolean;
   isTrashed: boolean;
   createdAt: string;
   updatedAt: string;
   lastOpenedAt: string | null;
   trashedAt: string | null;
+  trashedWithFolderId?: string | null;
   syncStatus: "synced" | "pending";
 }
 
@@ -55,9 +75,12 @@ export type WorkbenchCardType =
   | "sticky"
   | "image"
   | "video"
+  | "audio"
   | "pdf"
   | "link"
   | "file";
+
+export type WorkbenchFontFamily = "virgil" | "sans" | "mono";
 
 export interface WorkbenchCard {
   id: string;
@@ -75,6 +98,9 @@ export interface WorkbenchCard {
   mime?: string;
   fileName?: string;
   fileSize?: number;
+  fontFamily?: WorkbenchFontFamily;
+  fontSize?: "sm" | "md" | "lg";
+  zIndex?: number;
 }
 
 export interface WorkbenchEdge {
@@ -85,12 +111,46 @@ export interface WorkbenchEdge {
   color?: string;
 }
 
+export type WorkbenchSketchTool =
+  | "pen"
+  | "highlighter"
+  | "rect"
+  | "diamond"
+  | "ellipse"
+  | "line"
+  | "arrow"
+  | "text";
+
 export interface WorkbenchStroke {
   id: string;
   points: Array<{ x: number; y: number }>;
+  pressures?: number[];
   color: string;
   width: number;
-  tool: "pen" | "highlighter";
+  tool: WorkbenchSketchTool;
+  x?: number;
+  y?: number;
+  endX?: number;
+  endY?: number;
+  fillColor?: string;
+  fillStyle?: "none" | "hachure" | "solid";
+  strokeStyle?: "solid" | "dashed" | "dotted";
+  roughness?: number;
+  seed?: number;
+  text?: string;
+  fontFamily?: WorkbenchFontFamily;
+  fontSize?: number;
+}
+
+export interface SketchbookData {
+  version: 1;
+  mode: SketchbookMode;
+  layoutMode: SketchbookLayoutMode;
+  sheets: SketchbookSheet[];
+  strokes: WorkbenchStroke[];
+  cards: WorkbenchCard[];
+  edges: WorkbenchEdge[];
+  viewport: { x: number; y: number; zoom: number };
 }
 
 export interface LocalWorkbench {
@@ -174,6 +234,67 @@ class SmritiDatabase extends Dexie {
       stickyNotes: "id, isPinned, updatedAt",
       workbenches: "id, updatedAt",
     });
+
+    // Version 9: Unified Sketchbooks (with Workbench as a special spatial mode of Sketchbook).
+    this.version(9)
+      .stores({
+        notes:
+          "id, folderId, parentId, kind, isPinned, isTrashed, updatedAt, lastOpenedAt, syncStatus",
+        folders: "id, name, isTrashed, updatedAt",
+        assets: "id, noteId, createdAt",
+        stickyNotes: "id, isPinned, updatedAt",
+        workbenches: "id, updatedAt",
+      })
+      .upgrade(async (tx) => {
+        const notesTable = tx.table<LocalNote, string>("notes");
+        const workbenchesTable = tx.table<LocalWorkbench, string>("workbenches");
+        const assetsTable = tx.table<LocalAsset, string>("assets");
+
+        const existingWorkbenches = await workbenchesTable.toArray();
+        for (const wb of existingWorkbenches) {
+          const alreadyExists = await notesTable.get(wb.id);
+          if (!alreadyExists) {
+            const sketchbookData: SketchbookData = {
+              version: 1,
+              mode: "workbench",
+              layoutMode: "infinite",
+              sheets: [],
+              strokes: Array.isArray(wb.strokes) ? wb.strokes : [],
+              cards: Array.isArray(wb.cards) ? wb.cards : [],
+              edges: Array.isArray(wb.edges) ? wb.edges : [],
+              viewport: wb.viewport ?? { x: 0, y: 0, zoom: 1 },
+            };
+
+            await notesTable.put({
+              id: wb.id,
+              folderId: null,
+              parentId: null,
+              title: wb.title || "Untitled Workbench",
+              content: "",
+              kind: "sketchbook",
+              sketchbookData: JSON.stringify(sketchbookData),
+              isPinned: false,
+              isTrashed: false,
+              createdAt: wb.createdAt,
+              updatedAt: wb.updatedAt,
+              lastOpenedAt: wb.updatedAt,
+              trashedAt: null,
+              syncStatus: "pending",
+            });
+          }
+        }
+
+        const assets = await assetsTable.toArray();
+        for (const asset of assets) {
+          if (asset.noteId.startsWith("workbench_")) {
+            await assetsTable.update(asset.id, {
+              noteId: asset.noteId.slice("workbench_".length),
+            });
+          }
+        }
+
+        await workbenchesTable.clear();
+      });
   }
 }
 

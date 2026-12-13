@@ -1,9 +1,12 @@
 import { useState, useEffect } from "react";
 import { db, type LocalAsset } from "./dexie";
 
+const inFlightAssets = new Map<string, LocalAsset>();
+
 /**
  * Saves an image or video file as a binary Blob in Dexie's assets table.
- * Returns the created LocalAsset record.
+ * Synchronously registers the asset in memory before awaiting IndexedDB so
+ * immediate NodeView mounts never race against the DB write.
  */
 export async function saveLocalAsset(
   noteId: string,
@@ -27,8 +30,13 @@ export async function saveLocalAsset(
     createdAt: new Date().toISOString(),
   };
 
-  await db.assets.put(asset);
-  return asset;
+  inFlightAssets.set(assetId, asset);
+  try {
+    await db.assets.put(asset);
+    return asset;
+  } finally {
+    inFlightAssets.delete(assetId);
+  }
 }
 
 /**
@@ -37,7 +45,26 @@ export async function saveLocalAsset(
 export async function getLocalAsset(
   id: string,
 ): Promise<LocalAsset | undefined> {
+  const pending = inFlightAssets.get(id);
+  if (pending) return pending;
   return db.assets.get(id);
+}
+
+/**
+ * Returns all locally stored media and file assets ordered newest-first.
+ */
+export async function getAllLocalAssets(): Promise<LocalAsset[]> {
+  const items = await db.assets.toArray();
+  return items.sort((a, b) =>
+    (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+  );
+}
+
+/**
+ * Deletes a single LocalAsset by its unique ID.
+ */
+export async function deleteLocalAsset(id: string): Promise<void> {
+  await db.assets.delete(id);
 }
 
 /**

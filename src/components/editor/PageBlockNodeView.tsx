@@ -2,7 +2,8 @@
 
 import React from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { FileText } from "lucide-react";
+import { FileText, LayoutGrid, PenTool } from "lucide-react";
+import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 import { usePageNavigation } from "./PageNavigationContext";
 
 export default function PageBlockNodeView({
@@ -45,7 +46,13 @@ export default function PageBlockNodeView({
             : "text-[var(--foreground)] hover:bg-[var(--hover)] cursor-pointer"
         } ${selected ? "bg-[var(--active)]" : ""}`}
       >
-        <FileText className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+        {isWorkbenchSketchbook(targetNote) ? (
+          <LayoutGrid className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+        ) : isSketchbookNote(targetNote) ? (
+          <PenTool className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+        ) : (
+          <FileText className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+        )}
         <span
           className={`truncate ${
             isMissing

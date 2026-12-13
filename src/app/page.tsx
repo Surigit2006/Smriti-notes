@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import MobileDrawer from "@/components/layout/MobileDrawer";
 import MobileTopBar from "@/components/layout/MobileTopbar";
 import Sidebar from "@/components/layout/Sidebar";
 import HomeDashboard from "@/components/home/HomeDashboard";
+import LibraryView from "@/components/library/LibraryView";
+import SearchDialog from "@/components/search/SearchDialog";
 import WorkbenchView from "@/components/workbench/WorkbenchView";
 import NoteContextMenu from "@/components/notes/NoteContextMenu";
 import NoteEditor from "@/components/notes/NoteEditor";
+import SketchbookEditor from "@/components/sketchbook/SketchbookEditor";
 import TrashView from "@/components/notes/TrashView";
 import { useIsMobile } from "@/hooks/useIsMobile";
 
@@ -17,6 +20,8 @@ import type {
   LocalNote,
   LocalStickyNote,
   LocalWorkbench,
+  NoteKind,
+  SketchbookMode,
   StickyColor,
 } from "@/database/dexie";
 
@@ -26,17 +31,21 @@ import {
   getStickyNotes,
   updateStickyNote,
 } from "@/database/stickyNotes";
+import { updateWorkbench } from "@/database/workbenches";
 import {
-  createWorkbench,
-  deleteWorkbench,
-  getWorkbenches,
-  updateWorkbench,
-} from "@/database/workbenches";
+  createSketchbookSheet,
+  isSketchbookNote,
+  isWorkbenchSketchbook,
+  noteToWorkbench,
+  parseSketchbookData,
+  serializeSketchbookData,
+} from "@/lib/sketchbookHelpers";
 
 import {
   createLocalFolder,
   createLocalNote,
   deleteLocalFolder,
+  emptyLocalTrash,
   getLocalFolders,
   getLocalNotes,
   getTrashedNotes,
@@ -57,26 +66,33 @@ interface ContextMenuState {
   y: number;
 }
 
-type ActiveView = "home" | "notes" | "workbench" | "trash";
+type ActiveView = "home" | "notes" | "library" | "workbench" | "trash";
 
 const LAST_OPENED_NOTE_KEY = "smriti-last-opened-note";
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export default function HomePage() {
   const [notes, setNotes] = useState<LocalNote[]>([]);
   const [stickyNotes, setStickyNotes] = useState<LocalStickyNote[]>([]);
-  const [workbenches, setWorkbenches] = useState<LocalWorkbench[]>([]);
   const [activeWorkbenchId, setActiveWorkbenchId] = useState<string | null>(
     null,
   );
-  const [openedNotes, setOpenedNotes] = useState<LocalNote[]>([]);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
 
   const [trashedNotes, setTrashedNotes] = useState<LocalNote[]>([]);
   const [folders, setFolders] = useState<LocalFolder[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
 
-  const [previousNoteId, setPreviousNoteId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>("home");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
 
@@ -86,10 +102,21 @@ export default function HomePage() {
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
-  // Leaving phone width closes the drawer
-  useEffect(() => {
-    if (!isMobile) setDrawerOpen(false);
-  }, [isMobile]);
+  // Leaving phone width closes the drawer without cascading effects
+  if (!isMobile && drawerOpen) {
+    setDrawerOpen(false);
+  }
+
+  const workbenches = useMemo(
+    () =>
+      notes
+        .filter((n) => !n.isTrashed && isWorkbenchSketchbook(n))
+        .map(noteToWorkbench)
+        .sort((a, b) =>
+          (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
+        ),
+    [notes],
+  );
 
   const activeNote = notes.find((note) => note.id === activeNoteId) ?? null;
   const activeWorkbench =
@@ -123,13 +150,12 @@ export default function HomePage() {
 
     async function loadInitialData() {
       try {
-        const [localNotes, trashNotes, localFolders, localStickies, localWbs] =
+        const [localNotes, trashNotes, localFolders, localStickies] =
           await Promise.all([
             getLocalNotes(),
             getTrashedNotes(),
             getLocalFolders(),
             getStickyNotes(),
-            getWorkbenches(),
           ]);
 
         if (cancelled) return;
@@ -138,9 +164,9 @@ export default function HomePage() {
         setTrashedNotes(trashNotes);
         setFolders(localFolders);
         setStickyNotes(localStickies);
-        setWorkbenches(localWbs);
-        if (localWbs.length > 0) {
-          setActiveWorkbenchId(localWbs[0].id);
+        const firstWb = localNotes.find((n) => isWorkbenchSketchbook(n));
+        if (firstWb) {
+          setActiveWorkbenchId(firstWb.id);
         }
 
         const savedNoteId = localStorage.getItem(LAST_OPENED_NOTE_KEY);
@@ -154,7 +180,6 @@ export default function HomePage() {
             if (cancelled) return;
 
             setActiveNoteId(savedNote.id);
-            setOpenedNotes([savedNote]);
             setSelectedFolderId(savedNote.folderId ?? null);
             setActiveView("notes");
           } else {
@@ -190,6 +215,25 @@ export default function HomePage() {
     };
   }, []);
 
+  // Global Ctrl+K / Cmd+K shortcut for Search Dialog.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k" &&
+        !event.defaultPrevented
+      ) {
+        event.preventDefault();
+        setDrawerOpen(false);
+        setContextMenu(null);
+        setSearchOpen((open) => !open);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   // Persist the active note.
   useEffect(() => {
     if (!isHydrated) return;
@@ -208,6 +252,9 @@ export default function HomePage() {
     setDrawerOpen(false);
     setActiveView("notes");
     setActiveNoteId(note.id);
+    if (isWorkbenchSketchbook(note)) {
+      setActiveWorkbenchId(note.id);
+    }
     setSelectedFolderId(note.folderId ?? null);
 
     try {
@@ -220,15 +267,6 @@ export default function HomePage() {
           item.id === note.id ? { ...item, lastOpenedAt: now } : item,
         ),
       );
-
-      setOpenedNotes((current) => {
-        const updatedNote = { ...note, lastOpenedAt: now };
-        const exists = current.some((item) => item.id === note.id);
-
-        return exists
-          ? current.map((item) => (item.id === note.id ? updatedNote : item))
-          : [...current, updatedNote];
-      });
     } catch (error) {
       console.error("Could not open note:", error);
       window.alert("Could not open this note. Please try again.");
@@ -255,11 +293,6 @@ export default function HomePage() {
         ...current.filter((item) => item.id !== newNote.id),
       ]);
 
-      setOpenedNotes((current) => [
-        ...current.filter((item) => item.id !== newNote.id),
-        newNote,
-      ]);
-
       setSelectedFolderId(newNote.folderId ?? null);
       setActiveNoteId(newNote.id);
       setActiveView("notes");
@@ -276,19 +309,66 @@ export default function HomePage() {
     }
   }
 
+  async function handleNewSketchbook(
+    folderId?: string | null,
+    parentId?: string | null,
+  ) {
+    try {
+      setDrawerOpen(false);
+
+      const newNote = await createLocalNote(
+        parentId ? "Untitled Sketchbook" : "Untitled Sketchbook",
+        "",
+        folderId ?? null,
+        parentId ?? null,
+        {
+          kind: "sketchbook",
+          sketchbookMode: "notebook",
+        },
+      );
+
+      setNotes((current) => [
+        newNote,
+        ...current.filter((item) => item.id !== newNote.id),
+      ]);
+
+      setSelectedFolderId(newNote.folderId ?? null);
+      setActiveNoteId(newNote.id);
+      setActiveView("notes");
+      setContextMenu(null);
+
+      localStorage.setItem(LAST_OPENED_NOTE_KEY, newNote.id);
+      return newNote;
+    } catch (error) {
+      console.error("Could not create sketchbook:", error);
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Could not create a new sketchbook.",
+      );
+      return null;
+    }
+  }
+
   async function handleCreateSubpage(
     parentId: string,
     title = "Untitled Subpage",
-    options?: { openAfterCreate?: boolean },
+    options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ): Promise<LocalNote | null> {
     try {
       setDrawerOpen(false);
       const parent = notes.find((n) => n.id === parentId);
+      const kind = options?.kind ?? "note";
+      const fallbackTitle =
+        kind === "sketchbook" ? "Untitled Sketchbook" : "Untitled Subpage";
       const newNote = await createLocalNote(
-        title.trim() || "Untitled Subpage",
+        title.trim() || fallbackTitle,
         "",
         parent?.folderId ?? null,
         parentId,
+        kind === "sketchbook"
+          ? { kind: "sketchbook", sketchbookMode: "notebook" }
+          : undefined,
       );
 
       setNotes((current) => [
@@ -297,10 +377,6 @@ export default function HomePage() {
       ]);
 
       if (options?.openAfterCreate !== false) {
-        setOpenedNotes((current) => [
-          ...current.filter((item) => item.id !== newNote.id),
-          newNote,
-        ]);
         setSelectedFolderId(newNote.folderId ?? null);
         setActiveNoteId(newNote.id);
         setActiveView("notes");
@@ -325,27 +401,6 @@ export default function HomePage() {
     }
   }
 
-  // Select an already-open note.
-  async function handleSelectNote(id: string) {
-    const note = notes.find((item) => item.id === id);
-    if (note) await handleOpenNote(note);
-  }
-
-  // Close a note tab.
-  function handleCloseNote(id: string) {
-    setOpenedNotes((current) => {
-      const index = current.findIndex((note) => note.id === id);
-      const next = current.filter((note) => note.id !== id);
-
-      if (id === activeNoteId) {
-        const replacement = next[index - 1] ?? next[index] ?? null;
-        setActiveNoteId(replacement?.id ?? null);
-      }
-
-      return next;
-    });
-  }
-
   // Save editor changes.
   async function handleNoteChange(
     noteId: string,
@@ -366,7 +421,6 @@ export default function HomePage() {
         : note;
 
     setNotes((current) => current.map(applyChanges));
-    setOpenedNotes((current) => current.map(applyChanges));
   }
 
   // Sidebar navigation.
@@ -382,15 +436,57 @@ export default function HomePage() {
     setContextMenu(null);
   }
 
+  function handleShowLibrary() {
+    setDrawerOpen(false);
+    setActiveView("library");
+    setContextMenu(null);
+  }
+
   function handleShowWorkbench() {
     setDrawerOpen(false);
     setActiveView("workbench");
     setContextMenu(null);
   }
 
+  function handleOpenWorkbenchById(id: string) {
+    setDrawerOpen(false);
+    setActiveWorkbenchId(id);
+    setActiveView("workbench");
+    setContextMenu(null);
+  }
+
+  function handleOpenCollection(folderId: string) {
+    setDrawerOpen(false);
+    setSelectedFolderId(folderId);
+    setContextMenu(null);
+    const firstNote = notes.find(
+      (n) => !n.isTrashed && n.folderId === folderId,
+    );
+    if (firstNote) {
+      void handleOpenNote(firstNote);
+    } else {
+      setActiveView("notes");
+    }
+  }
+
+  function handleOpenSearch() {
+    setDrawerOpen(false);
+    setContextMenu(null);
+    setSearchOpen(true);
+  }
+
   async function handleCreateWorkbench(title?: string) {
-    const created = await createWorkbench(title);
-    setWorkbenches((current) => [created, ...current]);
+    const created = await createLocalNote(
+      title?.trim() || "Untitled Workbench",
+      "",
+      null,
+      null,
+      {
+        kind: "sketchbook",
+        sketchbookMode: "workbench",
+      },
+    );
+    setNotes((current) => [created, ...current]);
     setActiveWorkbenchId(created.id);
     setActiveView("workbench");
   }
@@ -403,22 +499,76 @@ export default function HomePage() {
   ) {
     void updateWorkbench(id, changes);
     const now = new Date().toISOString();
-    setWorkbenches((current) =>
-      current.map((wb) =>
-        wb.id === id ? { ...wb, ...changes, updatedAt: now } : wb,
-      ),
+    setNotes((current) =>
+      current.map((note) => {
+        if (note.id !== id) return note;
+        const data = parseSketchbookData(note.sketchbookData, "workbench");
+        const nextData = {
+          ...data,
+          mode: "workbench" as const,
+          cards: changes.cards ?? data.cards,
+          edges: changes.edges ?? data.edges,
+          strokes: changes.strokes ?? data.strokes,
+          viewport: changes.viewport ?? data.viewport,
+        };
+        return {
+          ...note,
+          ...(changes.title !== undefined ? { title: changes.title } : {}),
+          kind: "sketchbook",
+          sketchbookData: serializeSketchbookData(nextData),
+          updatedAt: now,
+          syncStatus: "pending",
+        };
+      }),
     );
   }
 
   async function handleDeleteWorkbench(id: string) {
-    await deleteWorkbench(id);
-    setWorkbenches((current) => {
-      const next = current.filter((wb) => wb.id !== id);
-      if (activeWorkbenchId === id) {
-        setActiveWorkbenchId(next[0]?.id ?? null);
-      }
-      return next;
+    await trashLocalNote(id);
+    const { localNotes } = await loadNotes();
+    if (activeWorkbenchId === id) {
+      const nextWb = localNotes.find((n) => isWorkbenchSketchbook(n));
+      setActiveWorkbenchId(nextWb?.id ?? null);
+    }
+    if (activeNoteId === id) {
+      setActiveNoteId(null);
+    }
+  }
+
+  async function handleSwitchSketchbookMode(
+    noteId: string,
+    targetMode: SketchbookMode,
+  ) {
+    const target = notes.find((n) => n.id === noteId);
+    if (!target) return;
+    const data = parseSketchbookData(target.sketchbookData, targetMode);
+    const nextData = {
+      ...data,
+      mode: targetMode,
+      layoutMode:
+        targetMode === "workbench"
+          ? ("infinite" as const)
+          : data.layoutMode === "infinite" && data.sheets.length > 0
+            ? ("vertical" as const)
+            : data.layoutMode,
+      sheets:
+        targetMode === "notebook" && data.sheets.length === 0
+          ? [createSketchbookSheet("grid")]
+          : data.sheets,
+    };
+
+    await handleNoteChange(noteId, {
+      kind: "sketchbook",
+      sketchbookData: serializeSketchbookData(nextData),
     });
+
+    if (targetMode === "workbench") {
+      setActiveWorkbenchId(noteId);
+      setActiveView("workbench");
+    } else {
+      setActiveNoteId(noteId);
+      setActiveView("notes");
+    }
   }
 
   // Sticky notes handlers
@@ -459,7 +609,7 @@ export default function HomePage() {
     const bodyHtml = raw
       ? raw
           .split("\n")
-          .map((line) => `<p>${line.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
+          .map((line) => `<p>${escapeHtml(line)}</p>`)
           .join("")
       : "";
 
@@ -468,7 +618,6 @@ export default function HomePage() {
 
     setStickyNotes((current) => current.filter((item) => item.id !== sticky.id));
     setNotes((current) => [created, ...current]);
-    setOpenedNotes((current) => [...current, created]);
     setActiveNoteId(created.id);
     setActiveView("notes");
     localStorage.setItem(LAST_OPENED_NOTE_KEY, created.id);
@@ -476,11 +625,6 @@ export default function HomePage() {
 
   function handleShowTrash() {
     setDrawerOpen(false);
-
-    if (activeView !== "trash") {
-      setPreviousNoteId(activeNoteId);
-    }
-
     setActiveView("trash");
     setContextMenu(null);
   }
@@ -513,10 +657,13 @@ export default function HomePage() {
 
   async function handleTrashFolder(id: string) {
     await trashLocalFolder(id);
-    await Promise.all([loadFolders(), loadNotes()]);
+    const [, { localNotes }] = await Promise.all([loadFolders(), loadNotes()]);
 
     if (selectedFolderId === id) {
       setSelectedFolderId(null);
+    }
+    if (activeNoteId && !localNotes.some((n) => n.id === activeNoteId)) {
+      setActiveNoteId(null);
     }
   }
 
@@ -537,14 +684,11 @@ export default function HomePage() {
   // Move a note to Trash.
   async function handleTrash(note: LocalNote) {
     await trashLocalNote(note.id);
+    const { localNotes } = await loadNotes();
 
-    setOpenedNotes((current) => current.filter((item) => item.id !== note.id));
-
-    if (activeNoteId === note.id) {
+    if (activeNoteId && !localNotes.some((item) => item.id === activeNoteId)) {
       setActiveNoteId(null);
     }
-
-    await loadNotes();
   }
 
   // Restore a trashed note.
@@ -554,20 +698,16 @@ export default function HomePage() {
     setActiveView("notes");
   }
 
-  // Permanently delete a trashed note.
+  // Permanently delete a trashed note (and any trashed descendant subpages).
   async function handleDeletePermanently(note: LocalNote) {
     await permanentlyDeleteLocalNote(note.id);
-
-    setTrashedNotes((current) => current.filter((item) => item.id !== note.id));
+    await loadNotes();
   }
 
-  // Permanently delete all trashed notes.
+  // Permanently delete all trashed notes in a single transaction.
   const handleEmptyTrash = async () => {
-    const notesToDelete = [...trashedNotes];
-
-    for (const note of notesToDelete) {
-      await handleDeletePermanently(note);
-    }
+    await emptyLocalTrash();
+    await loadNotes();
   };
 
   // Open the note context menu.
@@ -642,9 +782,12 @@ export default function HomePage() {
       onContextMenu={handleContextMenu}
       onShowHome={handleShowHome}
       onShowNotes={handleShowNotes}
+      onShowLibrary={handleShowLibrary}
       onShowWorkbench={handleShowWorkbench}
       onShowTrash={handleShowTrash}
+      onOpenSearch={handleOpenSearch}
       onNewNote={handleNewNote}
+      onNewSketchbook={handleNewSketchbook}
       onSelectFolder={handleSelectFolder}
       onCreateFolder={handleCreateFolder}
       onRenameFolder={handleRenameFolder}
@@ -673,11 +816,18 @@ export default function HomePage() {
             title={
               activeView === "trash"
                 ? "Trash"
-                : activeView === "workbench"
-                  ? activeWorkbench?.title || "Workbench"
-                  : activeView === "home" || !activeNote
-                    ? "Home"
-                    : activeNote.title?.trim() || "Smriti Notes"
+                : activeView === "library"
+                  ? "Library"
+                  : activeView === "workbench"
+                    ? activeWorkbench?.title || "Workbench"
+                    : activeView === "home" || !activeNote
+                      ? "Home"
+                      : activeNote.title?.trim() ||
+                        (isWorkbenchSketchbook(activeNote)
+                          ? "Untitled Workbench"
+                          : isSketchbookNote(activeNote)
+                            ? "Untitled Sketchbook"
+                            : "Smriti Notes")
             }
             onOpenMenu={() => setDrawerOpen(true)}
             onNewNote={() => void handleNewNote(null)}
@@ -693,6 +843,21 @@ export default function HomePage() {
               onEmptyTrash={handleEmptyTrash}
               onContextMenu={handleContextMenu}
             />
+          ) : activeView === "library" ? (
+            <LibraryView
+              notes={notes}
+              folders={folders}
+              workbenches={workbenches}
+              stickyNotes={stickyNotes}
+              onOpenNote={(note) => void handleOpenNote(note)}
+              onOpenWorkbenchById={handleOpenWorkbenchById}
+              onOpenCollection={handleOpenCollection}
+              onOpenHome={handleShowHome}
+              onOpenSearch={handleOpenSearch}
+              onNewNote={() => void handleNewNote(null)}
+              onNewSketchbook={() => void handleNewSketchbook(null)}
+              onCreateWorkbench={() => void handleCreateWorkbench()}
+            />
           ) : activeView === "workbench" ? (
             <WorkbenchView
               workbenches={workbenches}
@@ -703,6 +868,10 @@ export default function HomePage() {
               onUpdateWorkbench={handleUpdateWorkbench}
               onDeleteWorkbench={handleDeleteWorkbench}
               onOpenNoteById={handleOpenNoteById}
+              onCreateSubpage={handleCreateSubpage}
+              onSwitchToNotebookMode={(id) =>
+                void handleSwitchSketchbookMode(id, "notebook")
+              }
             />
           ) : activeView === "home" || !activeNote ? (
             <HomeDashboard
@@ -711,6 +880,7 @@ export default function HomePage() {
               stickyNotes={stickyNotes}
               onOpenNote={(note) => void handleOpenNote(note)}
               onNewNote={() => void handleNewNote(null)}
+              onNewSketchbook={() => void handleNewSketchbook(null)}
               onOpenWorkbench={handleShowWorkbench}
               onCreateSticky={(color) => void handleCreateSticky(color)}
               onUpdateSticky={(id, changes) =>
@@ -719,6 +889,37 @@ export default function HomePage() {
               onDeleteSticky={(id) => void handleDeleteSticky(id)}
               onConvertStickyToPage={(sticky) =>
                 void handleConvertStickyToPage(sticky)
+              }
+            />
+          ) : isWorkbenchSketchbook(activeNote) ? (
+            <WorkbenchView
+              workbenches={workbenches}
+              activeWorkbench={noteToWorkbench(activeNote)}
+              notes={notes}
+              onSelectWorkbench={(id) => {
+                setActiveWorkbenchId(id);
+                setActiveNoteId(id);
+              }}
+              onCreateWorkbench={handleCreateWorkbench}
+              onUpdateWorkbench={handleUpdateWorkbench}
+              onDeleteWorkbench={handleDeleteWorkbench}
+              onOpenNoteById={handleOpenNoteById}
+              onCreateSubpage={handleCreateSubpage}
+              onSwitchToNotebookMode={(id) =>
+                void handleSwitchSketchbookMode(id, "notebook")
+              }
+            />
+          ) : isSketchbookNote(activeNote) ? (
+            <SketchbookEditor
+              key={activeNote.id}
+              note={activeNote}
+              notes={notes}
+              folders={folders}
+              onNoteChange={handleNoteChange}
+              onOpenNoteById={handleOpenNoteById}
+              onCreateSubpage={handleCreateSubpage}
+              onSwitchToWorkbenchMode={(updatedNote) =>
+                void handleSwitchSketchbookMode(updatedNote.id, "workbench")
               }
             />
           ) : (
@@ -735,6 +936,25 @@ export default function HomePage() {
         </div>
       </section>
 
+      <SearchDialog
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        notes={notes}
+        folders={folders}
+        workbenches={workbenches}
+        stickyNotes={stickyNotes}
+        onOpenNote={(note) => void handleOpenNote(note)}
+        onOpenWorkbenchById={handleOpenWorkbenchById}
+        onOpenCollection={handleOpenCollection}
+        onOpenHome={handleShowHome}
+        onOpenLibrary={handleShowLibrary}
+        onOpenWorkbench={handleShowWorkbench}
+        onOpenTrash={handleShowTrash}
+        onNewNote={() => void handleNewNote(null)}
+        onNewSketchbook={() => void handleNewSketchbook(null)}
+        onCreateWorkbench={() => void handleCreateWorkbench()}
+      />
+
       {contextMenu && (
         <NoteContextMenu
           note={contextMenu.note}
@@ -745,6 +965,11 @@ export default function HomePage() {
           onTrash={handleTrash}
           onCreateSubpage={(parentNote) => {
             void handleCreateSubpage(parentNote.id);
+          }}
+          onCreateSketchbookSubpage={(parentNote) => {
+            void handleCreateSubpage(parentNote.id, "Untitled Sketchbook", {
+              kind: "sketchbook",
+            });
           }}
           onRestoreFromTrash={handleRestoreTrash}
           onDeletePermanently={handleDeletePermanently}

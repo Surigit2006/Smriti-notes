@@ -57,8 +57,11 @@ export const MediaEmbed = Node.create<MediaEmbedOptions>({
           element.querySelector("iframe, video, audio")?.getAttribute("src") ||
           "",
         renderHTML: (attributes) => {
-          if (!attributes.url) return {};
-          return { "data-url": attributes.url };
+          const raw = typeof attributes.url === "string" ? attributes.url : "";
+          if (!raw || (attributes.assetId && raw.startsWith("blob:"))) {
+            return {};
+          }
+          return { "data-url": raw };
         },
       },
       embedUrl: {
@@ -68,8 +71,12 @@ export const MediaEmbed = Node.create<MediaEmbedOptions>({
           element.querySelector("iframe, video, audio")?.getAttribute("src") ||
           "",
         renderHTML: (attributes) => {
-          if (!attributes.embedUrl) return {};
-          return { "data-embed-url": attributes.embedUrl };
+          const raw =
+            typeof attributes.embedUrl === "string" ? attributes.embedUrl : "";
+          if (!raw || (attributes.assetId && raw.startsWith("blob:"))) {
+            return {};
+          }
+          return { "data-embed-url": raw };
         },
       },
       provider: {

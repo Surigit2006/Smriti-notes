@@ -66,6 +66,14 @@ export default function ExcalidrawNodeView({
   const lastSavedElementsRef = useRef<string>(
     (node.attrs.elements as string) || "[]",
   );
+  const pendingAttrsRef = useRef<Record<string, unknown> | null>(null);
+  const updateAttributesRef = useRef(updateAttributes);
+  const editorRef = useRef(editor);
+
+  useEffect(() => {
+    updateAttributesRef.current = updateAttributes;
+    editorRef.current = editor;
+  }, [updateAttributes, editor]);
 
   // Track app dark/light mode for Excalidraw theme
   useEffect(() => {
@@ -101,7 +109,15 @@ export default function ExcalidrawNodeView({
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (pendingAttrsRef.current && !editorRef.current.isDestroyed) {
+        const unsaved = pendingAttrsRef.current;
+        pendingAttrsRef.current = null;
+        updateAttributesRef.current(unsaved);
+      }
     };
   }, []);
 
@@ -149,16 +165,21 @@ export default function ExcalidrawNodeView({
       const serializedElements = JSON.stringify(elements);
       if (serializedElements === lastSavedElementsRef.current) return;
 
+      const nextAttrs = {
+        elements: serializedElements,
+        appState: JSON.stringify({
+          viewBackgroundColor: appState.viewBackgroundColor,
+        }),
+        files: JSON.stringify(files || {}),
+      };
+      pendingAttrsRef.current = nextAttrs;
+
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        pendingAttrsRef.current = null;
         lastSavedElementsRef.current = serializedElements;
-        updateAttributes({
-          elements: serializedElements,
-          appState: JSON.stringify({
-            viewBackgroundColor: appState.viewBackgroundColor,
-          }),
-          files: JSON.stringify(files || {}),
-        });
+        updateAttributes(nextAttrs);
       }, 300);
     },
     [updateAttributes],
@@ -195,7 +216,7 @@ export default function ExcalidrawNodeView({
   );
 
   return (
-    <NodeViewWrapper className="my-4 block clear-both">
+    <NodeViewWrapper className="my-4 block w-full min-w-0 clear-both">
       <div
         onClick={(e) => {
           if (
@@ -207,14 +228,14 @@ export default function ExcalidrawNodeView({
           }
           handleSelect();
         }}
-        className={`overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xs transition-all ${
+        className={`w-full min-w-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-xs transition-all ${
           selected
             ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--background)]"
             : ""
         }`}
       >
         {/* Header Bar */}
-        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 select-none">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 select-none sm:px-3">
           <div className="flex items-center gap-2">
             <div
               data-drag-handle
@@ -251,7 +272,7 @@ export default function ExcalidrawNodeView({
         </div>
 
         {/* Inline Excalidraw Canvas */}
-        {!isFullscreen && renderCanvas("h-[420px]")}
+        {!isFullscreen && renderCanvas("h-[280px] sm:h-[360px] md:h-[420px]")}
       </div>
 
       {/* Fullscreen Modal */}
@@ -259,10 +280,10 @@ export default function ExcalidrawNodeView({
         isFullscreen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[10000] flex flex-col bg-[var(--background)]"
+            className="fixed inset-0 z-[10000] flex flex-col bg-[var(--background)] pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]"
             onKeyDown={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2 sm:px-4">
               <div className="flex items-center gap-2">
                 <PenTool className="h-4 w-4 text-[var(--accent)]" />
                 <span className="text-sm font-semibold text-[var(--foreground)]">

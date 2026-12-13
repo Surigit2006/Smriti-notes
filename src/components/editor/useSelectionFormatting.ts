@@ -31,24 +31,29 @@ const DEFAULT_FORMATTING: SelectionFormatting = {
 export function useSelectionFormatting(
   editor: Editor | null,
 ): SelectionFormatting {
-  const [formatting, setFormatting] =
-    useState<SelectionFormatting>(
-      DEFAULT_FORMATTING,
+  const [formatting, setFormatting] = useState<SelectionFormatting>(() =>
+    editor && !editor.isDestroyed
+      ? getSelectionFormatting(editor)
+      : DEFAULT_FORMATTING,
+  );
+  const [prevEditor, setPrevEditor] = useState<Editor | null>(editor);
+
+  if (editor !== prevEditor) {
+    setPrevEditor(editor);
+    setFormatting(
+      editor && !editor.isDestroyed
+        ? getSelectionFormatting(editor)
+        : DEFAULT_FORMATTING,
     );
+  }
 
   useEffect(() => {
-    if (!editor) {
-      setFormatting(DEFAULT_FORMATTING);
-      return;
-    }
+    if (!editor || editor.isDestroyed) return;
 
     const update = () => {
-      setFormatting(
-        getSelectionFormatting(editor),
-      );
+      if (editor.isDestroyed) return;
+      setFormatting(getSelectionFormatting(editor));
     };
-
-    update();
 
     editor.on("selectionUpdate", update);
     editor.on("transaction", update);
@@ -63,5 +68,5 @@ export function useSelectionFormatting(
     };
   }, [editor]);
 
-  return formatting;
+  return editor ? formatting : DEFAULT_FORMATTING;
 }

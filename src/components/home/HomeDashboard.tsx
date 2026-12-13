@@ -7,6 +7,7 @@ import {
   FileText,
   Folder,
   LayoutGrid,
+  PenTool,
   Pin,
   Plus,
   Search,
@@ -20,6 +21,7 @@ import type {
   LocalStickyNote,
   StickyColor,
 } from "@/database/dexie";
+import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 
 interface HomeDashboardProps {
   notes: LocalNote[];
@@ -27,6 +29,7 @@ interface HomeDashboardProps {
   stickyNotes: LocalStickyNote[];
   onOpenNote: (note: LocalNote) => void;
   onNewNote: () => void;
+  onNewSketchbook?: () => void;
   onOpenWorkbench?: () => void;
   onCreateSticky: (color?: StickyColor) => void;
   onUpdateSticky: (
@@ -143,6 +146,14 @@ function StickyCard({
   const [draft, setDraft] = useState(sticky.content);
   const [prevContent, setPrevContent] = useState(sticky.content);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingContentRef = useRef<string | null>(null);
+  const onUpdateRef = useRef(onUpdate);
+  const stickyIdRef = useRef(sticky.id);
+
+  useEffect(() => {
+    onUpdateRef.current = onUpdate;
+    stickyIdRef.current = sticky.id;
+  }, [onUpdate, sticky.id]);
 
   if (sticky.content !== prevContent) {
     setPrevContent(sticky.content);
@@ -151,7 +162,15 @@ function StickyCard({
 
   useEffect(() => {
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (pendingContentRef.current !== null) {
+        const unsaved = pendingContentRef.current;
+        pendingContentRef.current = null;
+        onUpdateRef.current(stickyIdRef.current, { content: unsaved });
+      }
     };
   }, []);
 
@@ -159,8 +178,11 @@ function StickyCard({
 
   const handleTextChange = (value: string) => {
     setDraft(value);
+    pendingContentRef.current = value;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
+      pendingContentRef.current = null;
+      saveTimerRef.current = null;
       onUpdate(sticky.id, { content: value });
     }, 250);
   };
@@ -259,6 +281,7 @@ export default function HomeDashboard({
   stickyNotes,
   onOpenNote,
   onNewNote,
+  onNewSketchbook,
   onOpenWorkbench,
   onCreateSticky,
   onUpdateSticky,
@@ -323,6 +346,17 @@ export default function HomeDashboard({
               >
                 <LayoutGrid className="h-3.5 w-3.5 text-[var(--muted)]" />
                 Workbench
+              </button>
+            )}
+
+            {onNewSketchbook && (
+              <button
+                type="button"
+                onClick={onNewSketchbook}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+              >
+                <PenTool className="h-3.5 w-3.5 text-[var(--accent)]" />
+                New Sketchbook
               </button>
             )}
 
@@ -410,11 +444,22 @@ export default function HomeDashboard({
                     className="group flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 p-3 text-left transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--hover)]"
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--muted)] group-hover:text-[var(--foreground)]">
-                      <FileText className="h-4 w-4" />
+                      {isWorkbenchSketchbook(page) ? (
+                        <LayoutGrid className="h-4 w-4 text-[var(--accent)]" />
+                      ) : isSketchbookNote(page) ? (
+                        <PenTool className="h-4 w-4 text-[var(--accent)]" />
+                      ) : (
+                        <FileText className="h-4 w-4" />
+                      )}
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-[var(--foreground)]">
-                        {page.title?.trim() || "Untitled Page"}
+                        {page.title?.trim() ||
+                          (isWorkbenchSketchbook(page)
+                            ? "Untitled Workbench"
+                            : isSketchbookNote(page)
+                              ? "Untitled Sketchbook"
+                              : "Untitled Page")}
                       </p>
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--muted)]">
                         {folderName && (
@@ -497,15 +542,31 @@ export default function HomeDashboard({
                     className="group flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 p-3.5 text-left transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--hover)]"
                   >
                     <div className="flex items-start gap-2.5">
-                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--muted)] group-hover:text-[var(--foreground)]" />
+                      {isWorkbenchSketchbook(page) ? (
+                        <LayoutGrid className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      ) : isSketchbookNote(page) ? (
+                        <PenTool className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      ) : (
+                        <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--muted)] group-hover:text-[var(--foreground)]" />
+                      )}
                       <span className="line-clamp-2 text-sm font-medium text-[var(--foreground)]">
-                        {page.title?.trim() || "Untitled Page"}
+                        {page.title?.trim() ||
+                          (isWorkbenchSketchbook(page)
+                            ? "Untitled Workbench"
+                            : isSketchbookNote(page)
+                              ? "Untitled Sketchbook"
+                              : "Untitled Page")}
                       </span>
                     </div>
 
                     <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
                       <span className="truncate">
-                        {folderName ?? "Page"}
+                        {folderName ??
+                          (isWorkbenchSketchbook(page)
+                            ? "Workbench"
+                            : isSketchbookNote(page)
+                              ? "Sketchbook"
+                              : "Page")}
                       </span>
                       <span className="shrink-0">
                         {formatRelativeTime(

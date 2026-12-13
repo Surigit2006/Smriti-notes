@@ -80,8 +80,11 @@ export const ResizableImage = Node.create<ResizableImageOptions>({
           return rawSrc || dataSrc;
         },
         renderHTML: (attributes) => {
-          if (!attributes.src) return {};
-          return { src: attributes.src };
+          const raw = typeof attributes.src === "string" ? attributes.src : "";
+          if (!raw || (attributes.assetId && raw.startsWith("blob:"))) {
+            return {};
+          }
+          return { src: raw };
         },
       },
       alt: {
@@ -149,17 +152,31 @@ export const ResizableImage = Node.create<ResizableImageOptions>({
   },
 
   renderHTML({ HTMLAttributes }) {
+    const rawSrc =
+      typeof HTMLAttributes.src === "string" ? HTMLAttributes.src : "";
+    const persistedSrc =
+      HTMLAttributes["data-asset-id"] && rawSrc.startsWith("blob:")
+        ? ""
+        : rawSrc;
+
+    const containerAttrs = { ...HTMLAttributes };
+    if (!persistedSrc) {
+      delete containerAttrs.src;
+    }
+
     return [
       "div",
-      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+      mergeAttributes(this.options.HTMLAttributes, containerAttrs, {
         "data-resizable-image": "",
       }),
       [
         "img",
         {
-          src: HTMLAttributes.src || "",
+          ...(persistedSrc ? { src: persistedSrc } : {}),
           alt: HTMLAttributes.alt || "",
-          ...(HTMLAttributes.assetId ? { "data-asset-id": HTMLAttributes.assetId } : {}),
+          ...(HTMLAttributes["data-asset-id"]
+            ? { "data-asset-id": HTMLAttributes["data-asset-id"] }
+            : {}),
         },
       ],
     ];

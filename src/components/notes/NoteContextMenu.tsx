@@ -11,6 +11,7 @@ import {
   ChevronRight,
   FilePlus2,
   Folder,
+  PenTool,
   Pin,
   RotateCcw,
   Trash2,
@@ -29,6 +30,7 @@ interface NoteContextMenuProps {
   onTogglePin: (note: LocalNote) => void;
   onTrash: (note: LocalNote) => void;
   onCreateSubpage?: (note: LocalNote) => void;
+  onCreateSketchbookSubpage?: (note: LocalNote) => void;
 
   onRestoreFromTrash: (note: LocalNote) => void;
   onDeletePermanently: (note: LocalNote) => void;
@@ -57,6 +59,7 @@ export default function NoteContextMenu({
   onTogglePin,
   onTrash,
   onCreateSubpage,
+  onCreateSketchbookSubpage,
   onRestoreFromTrash,
   onDeletePermanently,
   folders = [],
@@ -182,6 +185,17 @@ export default function NoteContextMenu({
         >
           <FilePlus2 size={16} className={iconClass} />
           <span>Add subpage</span>
+        </button>
+      )}
+
+      {onCreateSketchbookSubpage && (
+        <button
+          type="button"
+          onClick={() => run(() => onCreateSketchbookSubpage(note))}
+          className={itemClass}
+        >
+          <PenTool size={16} className={iconClass} />
+          <span>Add sketchbook subpage</span>
         </button>
       )}
 

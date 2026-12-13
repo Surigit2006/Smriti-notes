@@ -2,35 +2,42 @@ import {
   db,
   type LocalWorkbench,
 } from "@/database/dexie";
-
-function now(): string {
-  return new Date().toISOString();
-}
+import {
+  createLocalNote,
+  trashLocalNote,
+  updateLocalNote,
+} from "@/database/notes";
+import {
+  isWorkbenchSketchbook,
+  noteToWorkbench,
+  parseSketchbookData,
+  serializeSketchbookData,
+} from "@/lib/sketchbookHelpers";
 
 export async function getWorkbenches(): Promise<LocalWorkbench[]> {
-  const items = await db.workbenches.toArray();
-  return items.sort((a, b) =>
-    (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
-  );
+  const allNotes = await db.notes.toArray();
+  return allNotes
+    .filter((note) => !note.isTrashed && isWorkbenchSketchbook(note))
+    .map(noteToWorkbench)
+    .sort((a, b) =>
+      (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt),
+    );
 }
 
 export async function createWorkbench(
   title = "Untitled Workbench",
 ): Promise<LocalWorkbench> {
-  const timestamp = now();
-  const workbench: LocalWorkbench = {
-    id: crypto.randomUUID(),
-    title: title.trim() || "Untitled Workbench",
-    cards: [],
-    edges: [],
-    strokes: [],
-    viewport: { x: 0, y: 0, zoom: 1 },
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  };
-
-  await db.workbenches.add(workbench);
-  return workbench;
+  const note = await createLocalNote(
+    title.trim() || "Untitled Workbench",
+    "",
+    null,
+    null,
+    {
+      kind: "sketchbook",
+      sketchbookMode: "workbench",
+    },
+  );
+  return noteToWorkbench(note);
 }
 
 export async function updateWorkbench(
@@ -39,15 +46,26 @@ export async function updateWorkbench(
     Pick<LocalWorkbench, "title" | "cards" | "edges" | "strokes" | "viewport">
   >,
 ): Promise<void> {
-  await db.workbenches.update(id, {
-    ...changes,
-    updatedAt: now(),
+  const existing = await db.notes.get(id);
+  if (!existing) return;
+
+  const data = parseSketchbookData(existing.sketchbookData, "workbench");
+  const nextData = {
+    ...data,
+    mode: "workbench" as const,
+    cards: changes.cards ?? data.cards,
+    edges: changes.edges ?? data.edges,
+    strokes: changes.strokes ?? data.strokes,
+    viewport: changes.viewport ?? data.viewport,
+  };
+
+  await updateLocalNote(id, {
+    ...(changes.title !== undefined ? { title: changes.title } : {}),
+    kind: "sketchbook",
+    sketchbookData: serializeSketchbookData(nextData),
   });
 }
 
 export async function deleteWorkbench(id: string): Promise<void> {
-  await db.transaction("rw", [db.workbenches, db.assets], async () => {
-    await db.assets.where("noteId").equals(`workbench_${id}`).delete();
-    await db.workbenches.delete(id);
-  });
+  await trashLocalNote(id);
 }

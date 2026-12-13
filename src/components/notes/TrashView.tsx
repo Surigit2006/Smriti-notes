@@ -4,6 +4,8 @@ import { AlertTriangle, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { LocalNote } from "@/database/dexie";
+import { stripHtml } from "@/lib/libraryHelpers";
+import { getSketchbookSummary, isSketchbookNote } from "@/lib/sketchbookHelpers";
 
 interface TrashViewProps {
   notes: LocalNote[];
@@ -22,8 +24,11 @@ type DeleteDialog =
   | null;
 
 function getPreview(note: LocalNote, length = 120) {
+  if (isSketchbookNote(note)) {
+    return getSketchbookSummary(note);
+  }
   return (
-    (note.content ?? "").trim().replace(/\s+/g, " ").slice(0, length) ||
+    stripHtml(note.content).slice(0, length) ||
     "Empty note"
   );
 }
@@ -315,7 +320,7 @@ export default function TrashView({
                 {isEmptyingTrash
                   ? `${noteCount(notes.length)} will be permanently deleted.`
                   : "This note will be permanently deleted."}{" "}
-                You can't undo this.
+                You can&apos;t undo this.
               </p>
 
               {/* What will be deleted */}

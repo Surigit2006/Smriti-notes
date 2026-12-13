@@ -323,21 +323,44 @@ export default function BlockDragHandle({ editor }: BlockDragHandleProps) {
                 )}
 
                 {currentNoteId && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void onCreateSubpage(currentNoteId, "Untitled Subpage", {
-                        openAfterCreate: true,
-                      });
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)] focus-visible:outline-none"
-                  >
-                    <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
-                    <span>New subpage</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void onCreateSubpage(currentNoteId, "Untitled Subpage", {
+                          openAfterCreate: true,
+                          kind: "note",
+                        });
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)] focus-visible:outline-none"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span>New subpage</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void onCreateSubpage(
+                          currentNoteId,
+                          "Untitled Sketchbook",
+                          {
+                            openAfterCreate: true,
+                            kind: "sketchbook",
+                          },
+                        );
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)] focus-visible:outline-none"
+                    >
+                      <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                      <span>New sketchbook subpage</span>
+                    </button>
+                  </>
                 )}
               </>
             )}

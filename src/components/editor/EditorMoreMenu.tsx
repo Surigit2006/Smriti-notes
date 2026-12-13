@@ -669,17 +669,32 @@ export default function EditorMoreMenu({
       )}
 
       {currentNoteId && (
-        <MenuItem
-          onClick={() => {
-            setOpen(false);
-            void onCreateSubpage(currentNoteId, "Untitled Subpage", {
-              openAfterCreate: true,
-            });
-          }}
-        >
-          <FilePlus2 size={16} />
-          New subpage
-        </MenuItem>
+        <>
+          <MenuItem
+            onClick={() => {
+              setOpen(false);
+              void onCreateSubpage(currentNoteId, "Untitled Subpage", {
+                openAfterCreate: true,
+                kind: "note",
+              });
+            }}
+          >
+            <FilePlus2 size={16} />
+            New subpage
+          </MenuItem>
+          <MenuItem
+            onClick={() => {
+              setOpen(false);
+              void onCreateSubpage(currentNoteId, "Untitled Sketchbook", {
+                openAfterCreate: true,
+                kind: "sketchbook",
+              });
+            }}
+          >
+            <PenTool size={16} />
+            New sketchbook subpage
+          </MenuItem>
+        </>
       )}
 
       <div className="my-2 border-t border-[var(--border)]" />

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Palette, Settings, X } from "lucide-react";
 
+import { useIsMounted } from "@/hooks/useIsMounted";
 import { useSmritiTheme } from "@/themes/ThemeProvider";
 import { themeCategories } from "@/themes/themes";
 
@@ -11,13 +12,9 @@ const ALL = "All";
 
 export default function ThemePicker() {
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useIsMounted();
   const [category, setCategory] = useState<string>(ALL);
   const { themeId, setThemeId, themes } = useSmritiTheme();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Only show categories that actually contain themes
   const categories = useMemo(

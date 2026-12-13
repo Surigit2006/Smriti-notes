@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import { ChevronRight, CloudOff, FileText, Folder } from "lucide-react";
+import { ChevronRight, CloudOff, FileText, Folder, LayoutGrid, PenTool } from "lucide-react";
 
-import type { LocalFolder, LocalNote } from "@/database/dexie";
+import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
+import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 import { saveLocalAsset } from "@/database/assets";
+import { SubpagesMenuButton } from "@/components/notes/SubpagesMenuButton";
 
 import EditorContextMenu from "@/components/editor/EditorContextMenu";
 import EditorToolbar from "@/components/editor/EditorToolbar";
@@ -37,7 +39,7 @@ type NoteEditorProps = {
   onCreateSubpage?: (
     parentId: string,
     title?: string,
-    options?: { openAfterCreate?: boolean },
+    options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ) => Promise<LocalNote | null>;
 };
 
@@ -329,21 +331,13 @@ export default function NoteEditor({
           if (imageFile) {
             event.preventDefault();
             const file = imageFile;
-            const objectUrl = URL.createObjectURL(file);
             const assetId =
               typeof crypto !== "undefined" && crypto.randomUUID
                 ? crypto.randomUUID()
                 : `asset_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
-            // Immediately insert into editor synchronously
-            insertImageSynchronously({
-              assetId,
-              src: objectUrl,
-              layout: "center",
-            });
-
-            // Persist binary Blob to Dexie in background
             if (id) {
+              // Registers blob synchronously in memory before awaiting Dexie
               void saveLocalAsset(
                 id,
                 file,
@@ -352,6 +346,16 @@ export default function NoteEditor({
                 assetId,
               ).catch((err) => {
                 console.error("Failed to save pasted asset to Dexie:", err);
+              });
+
+              insertImageSynchronously({
+                assetId,
+                layout: "center",
+              });
+            } else {
+              insertImageSynchronously({
+                src: URL.createObjectURL(file),
+                layout: "center",
               });
             }
 
@@ -383,25 +387,10 @@ export default function NoteEditor({
           if (videoFile) {
             event.preventDefault();
             const file = videoFile;
-            const objectUrl = URL.createObjectURL(file);
             const assetId =
               typeof crypto !== "undefined" && crypto.randomUUID
                 ? crypto.randomUUID()
                 : `asset_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-
-            if (currentEditor) {
-              currentEditor
-                .chain()
-                .focus()
-                .setMediaEmbed({
-                  assetId,
-                  url: objectUrl,
-                  embedUrl: objectUrl,
-                  provider: "video",
-                  align: "center",
-                })
-                .run();
-            }
 
             if (id) {
               void saveLocalAsset(
@@ -413,6 +402,30 @@ export default function NoteEditor({
               ).catch((err) => {
                 console.error("Failed to save pasted video asset to Dexie:", err);
               });
+
+              if (currentEditor) {
+                currentEditor
+                  .chain()
+                  .focus()
+                  .setMediaEmbed({
+                    assetId,
+                    provider: "video",
+                    align: "center",
+                  })
+                  .run();
+              }
+            } else if (currentEditor) {
+              const fallbackUrl = URL.createObjectURL(file);
+              currentEditor
+                .chain()
+                .focus()
+                .setMediaEmbed({
+                  url: fallbackUrl,
+                  embedUrl: fallbackUrl,
+                  provider: "video",
+                  align: "center",
+                })
+                .run();
             }
 
             return true;
@@ -487,7 +500,10 @@ export default function NoteEditor({
 
                   insertImageSynchronously({
                     assetId: existingAssetId,
-                    src,
+                    src:
+                      existingAssetId && src.startsWith("blob:")
+                        ? undefined
+                        : src,
                     alt,
                     width: Number.isNaN(width) ? undefined : width,
                     layout,
@@ -583,33 +599,10 @@ export default function NoteEditor({
               top: event.clientY,
             });
             const pos = coordinates?.pos ?? view.state.selection.from;
-            const objectUrl = URL.createObjectURL(file);
             const assetId =
               typeof crypto !== "undefined" && crypto.randomUUID
                 ? crypto.randomUUID()
                 : `asset_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-
-            if (currentEditor && pos !== undefined) {
-              currentEditor
-                .chain()
-                .focus()
-                .insertContentAt(pos, {
-                  type: "resizableImage",
-                  attrs: {
-                    assetId,
-                    src: objectUrl,
-                    layout: "center",
-                  },
-                })
-                .run();
-            } else {
-              const node = view.state.schema.nodes.resizableImage.create({
-                assetId,
-                src: objectUrl,
-                layout: "center",
-              });
-              view.dispatch(view.state.tr.insert(pos, node));
-            }
 
             if (id) {
               void saveLocalAsset(
@@ -621,6 +614,25 @@ export default function NoteEditor({
               ).catch((err) => {
                 console.error("Failed to save dropped asset to Dexie:", err);
               });
+            }
+
+            const imageAttrs = id
+              ? { assetId, layout: "center" as const }
+              : { src: URL.createObjectURL(file), layout: "center" as const };
+
+            if (currentEditor && pos !== undefined) {
+              currentEditor
+                .chain()
+                .focus()
+                .insertContentAt(pos, {
+                  type: "resizableImage",
+                  attrs: imageAttrs,
+                })
+                .run();
+            } else {
+              const node =
+                view.state.schema.nodes.resizableImage.create(imageAttrs);
+              view.dispatch(view.state.tr.insert(pos, node));
             }
 
             return true;
@@ -645,28 +657,10 @@ export default function NoteEditor({
               top: event.clientY,
             });
             const pos = coordinates?.pos ?? view.state.selection.from;
-            const objectUrl = URL.createObjectURL(file);
             const assetId =
               typeof crypto !== "undefined" && crypto.randomUUID
                 ? crypto.randomUUID()
                 : `asset_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-
-            if (currentEditor && pos !== undefined) {
-              currentEditor
-                .chain()
-                .focus()
-                .insertContentAt(pos, {
-                  type: "mediaEmbed",
-                  attrs: {
-                    assetId,
-                    url: objectUrl,
-                    embedUrl: objectUrl,
-                    provider: "video",
-                    align: "center",
-                  },
-                })
-                .run();
-            }
 
             if (id) {
               void saveLocalAsset(
@@ -678,6 +672,29 @@ export default function NoteEditor({
               ).catch((err) => {
                 console.error("Failed to save dropped video to Dexie:", err);
               });
+            }
+
+            if (currentEditor && pos !== undefined) {
+              const fallbackUrl = id ? undefined : URL.createObjectURL(file);
+              currentEditor
+                .chain()
+                .focus()
+                .insertContentAt(pos, {
+                  type: "mediaEmbed",
+                  attrs: id
+                    ? {
+                        assetId,
+                        provider: "video",
+                        align: "center",
+                      }
+                    : {
+                        url: fallbackUrl,
+                        embedUrl: fallbackUrl,
+                        provider: "video",
+                        align: "center",
+                      },
+                })
+                .run();
             }
 
             return true;
@@ -900,7 +917,11 @@ export default function NoteEditor({
           .focus()
           .setPageBlock({
             pageId: created.id,
-            title: created.title?.trim() || "Untitled Subpage",
+            title:
+              created.title?.trim() ||
+              (isSketchbookNote(created)
+                ? "Untitled Sketchbook"
+                : "Untitled Subpage"),
           })
           .run();
 
@@ -912,7 +933,7 @@ export default function NoteEditor({
   );
 
   const handleCreateAndLinkSubpage = useCallback(
-    async (subpageTitle: string) => {
+    async (subpageTitle: string, kind: NoteKind = "note") => {
       if (!note || !onCreateSubpage) {
         setPagePickerState(null);
         return;
@@ -920,6 +941,7 @@ export default function NoteEditor({
 
       const created = await onCreateSubpage(note.id, subpageTitle, {
         openAfterCreate: false,
+        kind,
       });
       if (created) {
         if (pagePickerState && pagePickerState.triggerFrom !== null) {
@@ -952,11 +974,12 @@ export default function NoteEditor({
       onCreateSubpage: async (
         parentId: string,
         subTitle?: string,
-        options?: { openAfterCreate?: boolean },
+        options?: { openAfterCreate?: boolean; kind?: NoteKind },
       ) => {
         if (!onCreateSubpage) return null;
         const created = await onCreateSubpage(parentId, subTitle, {
           openAfterCreate: false,
+          kind: options?.kind,
         });
         if (created) {
           await insertSubpageBlockAndSave(created);
@@ -1014,48 +1037,70 @@ export default function NoteEditor({
         onContextMenu={handleContextMenu}
       >
         <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-8 sm:py-10 md:px-12 lg:px-16">
-          {/* Page Breadcrumbs */}
-          {(currentFolder || breadcrumbs.length > 0) && (
-            <nav
-              aria-label="Page hierarchy"
-              className="mb-3 flex flex-wrap items-center gap-1 text-xs text-[var(--muted)]"
-            >
-              {currentFolder && (
-                <>
-                  <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5">
-                    <Folder className="h-3 w-3 shrink-0" />
-                    <span className="max-w-[140px] truncate">
-                      {currentFolder.name}
+          {/* Page Breadcrumbs & Subpages */}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            {(currentFolder || breadcrumbs.length > 0) ? (
+              <nav
+                aria-label="Page hierarchy"
+                className="flex flex-wrap items-center gap-1 text-xs text-[var(--muted)]"
+              >
+                {currentFolder && (
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5">
+                      <Folder className="h-3 w-3 shrink-0" />
+                      <span className="max-w-[140px] truncate">
+                        {currentFolder.name}
+                      </span>
                     </span>
+                    <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                  </>
+                )}
+
+                {breadcrumbs.map((ancestor) => (
+                  <span key={ancestor.id} className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenNoteById?.(ancestor.id)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                    >
+                      {isWorkbenchSketchbook(ancestor) ? (
+                        <LayoutGrid className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                      ) : isSketchbookNote(ancestor) ? (
+                        <PenTool className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                      ) : (
+                        <FileText className="h-3 w-3 shrink-0" />
+                      )}
+                      <span className="max-w-[160px] truncate">
+                        {ancestor.title?.trim() ||
+                          (isWorkbenchSketchbook(ancestor)
+                            ? "Untitled Workbench"
+                            : isSketchbookNote(ancestor)
+                              ? "Untitled Sketchbook"
+                              : "Untitled Page")}
+                      </span>
+                    </button>
+                    <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
                   </span>
-                  <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
-                </>
-              )}
+                ))}
 
-              {breadcrumbs.map((ancestor) => (
-                <span key={ancestor.id} className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onOpenNoteById?.(ancestor.id)}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                  >
-                    <FileText className="h-3 w-3 shrink-0" />
-                    <span className="max-w-[160px] truncate">
-                      {ancestor.title?.trim() || "Untitled Page"}
-                    </span>
-                  </button>
-                  <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 font-medium text-[var(--foreground)]">
+                  <FileText className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                  <span className="max-w-[180px] truncate">
+                    {title.trim() || "Untitled Page"}
+                  </span>
                 </span>
-              ))}
+              </nav>
+            ) : (
+              <div />
+            )}
 
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 font-medium text-[var(--foreground)]">
-                <FileText className="h-3 w-3 shrink-0 text-[var(--muted)]" />
-                <span className="max-w-[180px] truncate">
-                  {title.trim() || "Untitled Page"}
-                </span>
-              </span>
-            </nav>
-          )}
+            <SubpagesMenuButton
+              parentId={note.id}
+              notes={notes}
+              onOpenNoteById={onOpenNoteById}
+              onCreateSubpage={pageNavValue.onCreateSubpage}
+            />
+          </div>
 
           <input
             value={title}
@@ -1130,7 +1175,13 @@ export default function NoteEditor({
         onSelectPage={handleInsertPageLink}
         onCreateSubpage={
           onCreateSubpage
-            ? (subTitle) => void handleCreateAndLinkSubpage(subTitle)
+            ? (subTitle) => void handleCreateAndLinkSubpage(subTitle, "note")
+            : undefined
+        }
+        onCreateSketchbookSubpage={
+          onCreateSubpage
+            ? (subTitle) =>
+                void handleCreateAndLinkSubpage(subTitle, "sketchbook")
             : undefined
         }
         onClose={() => setPagePickerState(null)}

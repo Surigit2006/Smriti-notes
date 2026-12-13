@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, type ReactNode } from "react";
-import type { LocalNote } from "@/database/dexie";
+import type { LocalNote, NoteKind } from "@/database/dexie";
 
 export interface PageNavigationContextValue {
   notes: LocalNote[];
@@ -10,7 +10,7 @@ export interface PageNavigationContextValue {
   onCreateSubpage: (
     parentId: string,
     title?: string,
-    options?: { openAfterCreate?: boolean },
+    options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ) => Promise<LocalNote | null>;
   onOpenPagePicker?: () => void;
 }

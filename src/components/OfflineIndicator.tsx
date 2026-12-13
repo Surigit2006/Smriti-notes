@@ -1,40 +1,44 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CloudOff, Wifi } from "lucide-react";
 
+function subscribeOnlineStatus(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
 export default function OfflineIndicator() {
-  const [isOnline, setIsOnline] = useState(true);
+  const isOnline = useSyncExternalStore(
+    subscribeOnlineStatus,
+    () => navigator.onLine,
+    () => true,
+  );
   const [showOnlineMessage, setShowOnlineMessage] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const updateStatus = () => {
-      const online = navigator.onLine;
-      setIsOnline(online);
-
-      if (online) {
-        setShowOnlineMessage(true);
-        const timeout = window.setTimeout(() => {
-          setShowOnlineMessage(false);
-        }, 2500);
-
-        return timeout;
-      }
-
-      setShowOnlineMessage(false);
-    };
-
-    setIsOnline(navigator.onLine);
-
     const handleOnline = () => {
-      const timeout = updateStatus();
-      // The status update is handled even if no timer is returned.
-      return timeout;
+      setShowOnlineMessage(true);
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+      }
+      hideTimerRef.current = window.setTimeout(() => {
+        hideTimerRef.current = null;
+        setShowOnlineMessage(false);
+      }, 2500);
     };
 
     const handleOffline = () => {
-      setIsOnline(false);
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
       setShowOnlineMessage(false);
     };
 
@@ -42,6 +46,9 @@ export default function OfflineIndicator() {
     window.addEventListener("offline", handleOffline);
 
     return () => {
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+      }
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
@@ -62,8 +69,8 @@ export default function OfflineIndicator() {
       {isOnline ? <Wifi size={16} /> : <CloudOff size={16} />}
       <span>
         {isOnline
-          ? "Back online — you're all synced up"
-          : "You're offline — your local notes are still available"}
+          ? "Back online — local changes are saved on this device"
+          : "You're offline — your local notes remain available on this device"}
       </span>
     </div>
   );

@@ -16,11 +16,13 @@ import {
   FolderOpen,
   Home,
   LayoutGrid,
+  Library,
   LogIn,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  PenTool,
   Pin,
   Plus,
   Search,
@@ -35,7 +37,7 @@ interface SidebarProps {
   notes?: LocalNote[];
   trashedNotes?: LocalNote[];
   selectedNoteId: string | null;
-  activeView: "home" | "notes" | "workbench" | "trash";
+  activeView: "home" | "notes" | "library" | "workbench" | "trash";
 
   onSelectNote: (note: LocalNote) => void;
   onContextMenu: (
@@ -45,9 +47,12 @@ interface SidebarProps {
 
   onShowHome?: () => void;
   onShowNotes: () => void;
+  onShowLibrary?: () => void;
   onShowWorkbench?: () => void;
   onShowTrash: () => void;
+  onOpenSearch?: () => void;
   onNewNote?: (folderId?: string | null) => void;
+  onNewSketchbook?: (folderId?: string | null) => void;
 
   /* Collections (folders). All optional so the parent never breaks. */
   folders?: LocalFolder[];
@@ -109,9 +114,12 @@ export default function Sidebar({
   onContextMenu,
   onShowHome,
   onShowNotes,
+  onShowLibrary,
   onShowWorkbench,
   onShowTrash,
+  onOpenSearch,
   onNewNote,
+  onNewSketchbook,
   onSelectFolder,
   onCreateFolder,
   onRenameFolder,
@@ -122,8 +130,6 @@ export default function Sidebar({
   const router = useRouter();
 
   const [collapsed, setCollapsed] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [collectionsOpen, setCollectionsOpen] = useState(true);
 
   // Which collections are open: pinned by click, or temporarily by hover
@@ -174,29 +180,21 @@ export default function Sidebar({
   );
 
   const pinnedNotes = activeNotes.filter((note) => note.isPinned);
-  const query = searchQuery.trim().toLowerCase();
-
-  const searchResults = activeNotes.filter(
-    (note) =>
-      (note.title ?? "").toLowerCase().includes(query) ||
-      (note.content ?? "").toString().toLowerCase().includes(query),
-  );
 
   /* -------------------------------- Effects --------------------------------- */
 
   // Keep the selected note visible: open the collection that contains it
-  useEffect(() => {
-    if (!selectedNoteId) return;
-
-    const folderId = safeNotes.find((note) => note.id === selectedNoteId)
-      ?.folderId;
-    if (!folderId) return;
-
-    setPinnedOpen((prev) =>
-      prev.has(folderId) ? prev : new Set(prev).add(folderId),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedNoteId]);
+  const [prevSelectedNoteId, setPrevSelectedNoteId] = useState(selectedNoteId);
+  if (selectedNoteId !== prevSelectedNoteId) {
+    setPrevSelectedNoteId(selectedNoteId);
+    if (selectedNoteId) {
+      const folderId = safeNotes.find((note) => note.id === selectedNoteId)
+        ?.folderId;
+      if (folderId && !pinnedOpen.has(folderId)) {
+        setPinnedOpen((prev) => new Set(prev).add(folderId));
+      }
+    }
+  }
 
   // After creating a collection, wait for it to appear, then rename it inline
   useEffect(() => {
@@ -391,7 +389,6 @@ export default function Sidebar({
   /* ------------------------------- Small helpers ----------------------------- */
 
   function showAllNotes() {
-    setSearchQuery("");
     onSelectFolder?.(null);
     onShowNotes();
   }
@@ -620,6 +617,22 @@ export default function Sidebar({
             <Home size={18} />
           </button>
 
+          {onShowLibrary && (
+            <button
+              type="button"
+              onClick={onShowLibrary}
+              title="Library"
+              aria-label="Library"
+              className={`${railButton} ${
+                activeView === "library"
+                  ? "bg-[var(--active)] text-[var(--foreground)]"
+                  : ""
+              }`}
+            >
+              <Library size={18} />
+            </button>
+          )}
+
           {onShowWorkbench && (
             <button
               type="button"
@@ -648,11 +661,8 @@ export default function Sidebar({
 
           <button
             type="button"
-            onClick={() => {
-              setCollapsed(false);
-              setSearchOpen(true);
-            }}
-            title="Search"
+            onClick={() => onOpenSearch?.()}
+            title="Search (Ctrl+K)"
             aria-label="Search"
             className={railButton}
           >
@@ -732,18 +742,33 @@ export default function Sidebar({
         </button>
       </div>
 
-      {/* New note + Home + Search */}
+      {/* New note + New sketchbook + Home + Search */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2">
-        <button
-          type="button"
-          onClick={() => newNoteIn(null)}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] active:bg-[var(--active)]"
-        >
-          <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)]">
-            <Plus size={14} />
-          </span>
-          <span>New page</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => newNoteIn(null)}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] active:bg-[var(--active)]"
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)]">
+              <Plus size={14} />
+            </span>
+            <span className="truncate">New page</span>
+          </button>
+
+          {onNewSketchbook && (
+            <button
+              type="button"
+              onClick={() => onNewSketchbook(null)}
+              title="New sketchbook"
+              aria-label="New sketchbook"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-2.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+            >
+              <PenTool size={13} className="text-[var(--accent)]" />
+              <span>Sketch</span>
+            </button>
+          )}
+        </div>
 
         <button
           type="button"
@@ -755,6 +780,19 @@ export default function Sidebar({
           <Home size={15} className="ml-1 shrink-0" />
           <span>Home</span>
         </button>
+
+        {onShowLibrary && (
+          <button
+            type="button"
+            onClick={onShowLibrary}
+            className={`${navButton} ${
+              activeView === "library" ? activeStyle : inactiveStyle
+            }`}
+          >
+            <Library size={15} className="ml-1 shrink-0" />
+            <span>Library</span>
+          </button>
+        )}
 
         {onShowWorkbench && (
           <button
@@ -771,55 +809,20 @@ export default function Sidebar({
 
         <button
           type="button"
-          onClick={() => setSearchOpen((open) => !open)}
+          onClick={() => onOpenSearch?.()}
           className={`${navButton} ${inactiveStyle}`}
         >
           <Search size={15} className="ml-1 shrink-0" />
           <span>Search</span>
+          <span className="ml-auto rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)]">
+            Ctrl+K
+          </span>
         </button>
-
-        {searchOpen && (
-          <input
-            autoFocus
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setSearchQuery("");
-                setSearchOpen(false);
-              }
-            }}
-            placeholder="Search your notes..."
-            aria-label="Search your notes"
-            className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)]"
-          />
-        )}
       </div>
 
       {/* Scrollable navigation */}
       <div className="smriti-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-2">
-        {query ? (
-          /* ------------------------------ Search mode ----------------------------- */
-          <section>
-            <div
-              className={`flex items-center gap-1.5 px-2.5 pb-1.5 pt-1 ${sectionLabel}`}
-            >
-              <Search size={12} />
-              <span>Results</span>
-              <span className="ml-auto font-normal">{searchResults.length}</span>
-            </div>
-
-            <NoteList
-              notes={searchResults}
-              selectedNoteId={activeView === "notes" ? selectedNoteId : null}
-              onSelectNote={onSelectNote}
-              onContextMenu={onContextMenu}
-              className="space-y-0.5"
-              emptyMessage="No matching notes found."
-            />
-          </section>
-        ) : (
-          <>
+        <>
             {/* -------------------------------- Pinned ------------------------------- */}
             {pinnedNotes.length > 0 && (
               <section className="mb-5">
@@ -943,7 +946,6 @@ export default function Sidebar({
               />
             </section>
           </>
-        )}
       </div>
 
       {/* Bottom navigation */}

@@ -1,17 +1,29 @@
 import { db } from "@/database/dexie";
-import type { LocalFolder, LocalNote } from "@/database/dexie";
+import type {
+  LocalFolder,
+  LocalNote,
+  NoteKind,
+  SketchbookMode,
+} from "@/database/dexie";
+import {
+  createDefaultSketchbookData,
+  serializeSketchbookData,
+} from "@/lib/sketchbookHelpers";
 
 type NoteChanges = Partial<
   Pick<
     LocalNote,
     | "title"
     | "content"
+    | "kind"
+    | "sketchbookData"
     | "folderId"
     | "parentId"
     | "isPinned"
     | "isTrashed"
     | "lastOpenedAt"
     | "trashedAt"
+    | "trashedWithFolderId"
   >
 >;
 
@@ -50,6 +62,11 @@ export async function createLocalNote(
   content = "",
   folderId: string | null = null,
   parentId: string | null = null,
+  options?: {
+    kind?: NoteKind;
+    sketchbookMode?: SketchbookMode;
+    sketchbookData?: string;
+  },
 ): Promise<LocalNote> {
   let resolvedFolderId = folderId;
 
@@ -71,6 +88,14 @@ export async function createLocalNote(
   }
 
   const timestamp = now();
+  const kind: NoteKind = options?.kind ?? "note";
+  const sketchbookData =
+    kind === "sketchbook"
+      ? options?.sketchbookData ??
+        serializeSketchbookData(
+          createDefaultSketchbookData(options?.sketchbookMode ?? "notebook"),
+        )
+      : undefined;
 
   const note: LocalNote = {
     id: crypto.randomUUID(),
@@ -78,6 +103,8 @@ export async function createLocalNote(
     parentId,
     title,
     content,
+    kind,
+    ...(sketchbookData !== undefined ? { sketchbookData } : {}),
     isPinned: false,
     isTrashed: false,
     createdAt: timestamp,
@@ -179,8 +206,10 @@ export async function togglePinLocalNote(id: string): Promise<void> {
   });
 }
 
-async function collectDescendantIds(rootId: string): Promise<string[]> {
-  const allNotes = await db.notes.toArray();
+async function collectDescendantIdsFromNotes(
+  allNotes: LocalNote[],
+  seedIds: Iterable<string>,
+): Promise<string[]> {
   const childrenByParent = new Map<string, string[]>();
   for (const n of allNotes) {
     if (n.parentId) {
@@ -191,7 +220,7 @@ async function collectDescendantIds(rootId: string): Promise<string[]> {
   }
 
   const result: string[] = [];
-  const stack = [rootId];
+  const stack = Array.from(seedIds);
   const visited = new Set<string>();
 
   while (stack.length > 0) {
@@ -208,16 +237,28 @@ async function collectDescendantIds(rootId: string): Promise<string[]> {
   return result;
 }
 
+async function collectDescendantIds(rootId: string): Promise<string[]> {
+  const allNotes = await db.notes.toArray();
+  return collectDescendantIdsFromNotes(allNotes, [rootId]);
+}
+
 export async function trashLocalNote(id: string): Promise<void> {
   await requireNote(id);
   const timestamp = now();
-  const idsToTrash = await collectDescendantIds(id);
 
   await db.transaction("rw", db.notes, async () => {
+    const allNotes = await db.notes.toArray();
+    const idsToTrash = await collectDescendantIdsFromNotes(allNotes, [id]);
+    const noteById = new Map(allNotes.map((n) => [n.id, n]));
+
     for (const targetId of idsToTrash) {
+      const current = noteById.get(targetId);
+      if (current?.isTrashed) continue;
+
       await db.notes.update(targetId, {
         isTrashed: true,
         trashedAt: timestamp,
+        trashedWithFolderId: null,
         updatedAt: timestamp,
         syncStatus: "pending",
       });
@@ -234,24 +275,41 @@ export async function restoreLocalNoteFromTrash(
   id: string,
 ): Promise<void> {
   const note = await requireNote(id);
-  const idsToRestore = await collectDescendantIds(id);
 
-  // If the parent is still trashed, detach to top-level on restore
-  let parentId = note.parentId ?? null;
-  if (parentId) {
-    const parent = await db.notes.get(parentId);
-    if (!parent || parent.isTrashed) {
-      parentId = null;
+  await db.transaction("rw", [db.notes, db.folders], async () => {
+    const allNotes = await db.notes.toArray();
+    const idsToRestore = await collectDescendantIdsFromNotes(allNotes, [id]);
+    const noteById = new Map(allNotes.map((n) => [n.id, n]));
+
+    // If the parent is still trashed, detach to top-level on restore
+    let parentId = note.parentId ?? null;
+    if (parentId) {
+      const parent = noteById.get(parentId);
+      if (!parent || parent.isTrashed) {
+        parentId = null;
+      }
     }
-  }
 
-  const timestamp = now();
-  await db.transaction("rw", db.notes, async () => {
+    // If the note's folder was trashed or removed, detach folderId so it appears in loose notes
+    let detachTrashedFolder = false;
+    if (note.folderId) {
+      const folder = await db.folders.get(note.folderId);
+      if (!folder || folder.isTrashed) {
+        detachTrashedFolder = true;
+      }
+    }
+
+    const timestamp = now();
     for (const targetId of idsToRestore) {
+      const targetNote = noteById.get(targetId);
       await db.notes.update(targetId, {
         isTrashed: false,
         trashedAt: null,
+        trashedWithFolderId: null,
         ...(targetId === id ? { parentId } : {}),
+        ...(detachTrashedFolder && targetNote?.folderId === note.folderId
+          ? { folderId: null }
+          : {}),
         updatedAt: timestamp,
         syncStatus: "pending",
       });
@@ -263,8 +321,26 @@ export async function permanentlyDeleteLocalNote(
   id: string,
 ): Promise<void> {
   await db.transaction("rw", [db.notes, db.assets], async () => {
-    await db.assets.where("noteId").equals(id).delete();
-    await db.notes.delete(id);
+    const idsToDelete = await collectDescendantIds(id);
+    if (idsToDelete.length === 0) return;
+
+    await db.assets.where("noteId").anyOf(idsToDelete).delete();
+    await db.notes.bulkDelete(idsToDelete);
+  });
+}
+
+export async function emptyLocalTrash(): Promise<void> {
+  await db.transaction("rw", [db.notes, db.assets], async () => {
+    const allNotes = await db.notes.toArray();
+    const trashedSeeds = allNotes.filter((n) => n.isTrashed).map((n) => n.id);
+    if (trashedSeeds.length === 0) return;
+
+    const idsToDelete = await collectDescendantIdsFromNotes(
+      allNotes,
+      trashedSeeds,
+    );
+    await db.assets.where("noteId").anyOf(idsToDelete).delete();
+    await db.notes.bulkDelete(idsToDelete);
   });
 }
 
@@ -397,12 +473,25 @@ export async function trashLocalFolder(id: string): Promise<void> {
       syncStatus: "pending",
     });
 
-    const notes = await db.notes.where("folderId").equals(id).toArray();
+    const allNotes = await db.notes.toArray();
+    const folderNoteSeeds = allNotes
+      .filter((n) => n.folderId === id && !n.isTrashed)
+      .map((n) => n.id);
+    const idsToTrash = await collectDescendantIdsFromNotes(
+      allNotes,
+      folderNoteSeeds,
+    );
+    const noteById = new Map(allNotes.map((n) => [n.id, n]));
 
-    for (const note of notes) {
-      await db.notes.update(note.id, {
+    for (const targetId of idsToTrash) {
+      const current = noteById.get(targetId);
+      // Preserve notes that were already individually trashed prior to folder trash
+      if (!current || current.isTrashed) continue;
+
+      await db.notes.update(targetId, {
         isTrashed: true,
         trashedAt: timestamp,
+        trashedWithFolderId: id,
         updatedAt: timestamp,
         syncStatus: "pending",
       });
@@ -420,20 +509,28 @@ export async function restoreLocalFolderFromTrash(
 ): Promise<void> {
   await requireFolder(id);
 
+  const timestamp = now();
+
   await db.transaction("rw", db.notes, db.folders, async () => {
     await db.folders.update(id, {
       isTrashed: false,
-      updatedAt: now(),
+      updatedAt: timestamp,
       syncStatus: "pending",
     });
 
-    const notes = await db.notes.where("folderId").equals(id).toArray();
+    const allNotes = await db.notes.toArray();
+    for (const note of allNotes) {
+      if (!note.isTrashed) continue;
+      const shouldRestore =
+        note.trashedWithFolderId === id ||
+        (note.folderId === id && note.trashedWithFolderId === undefined);
+      if (!shouldRestore) continue;
 
-    for (const note of notes) {
       await db.notes.update(note.id, {
         isTrashed: false,
         trashedAt: null,
-        updatedAt: now(),
+        trashedWithFolderId: null,
+        updatedAt: timestamp,
         syncStatus: "pending",
       });
     }
@@ -443,11 +540,19 @@ export async function restoreLocalFolderFromTrash(
 export async function permanentlyDeleteLocalFolder(
   id: string,
 ): Promise<void> {
-  await db.transaction("rw", db.notes, db.folders, async () => {
-    const notes = await db.notes.where("folderId").equals(id).toArray();
+  await db.transaction("rw", [db.notes, db.folders, db.assets], async () => {
+    const allNotes = await db.notes.toArray();
+    const folderNoteSeeds = allNotes
+      .filter((n) => n.folderId === id)
+      .map((n) => n.id);
+    const idsToDelete = await collectDescendantIdsFromNotes(
+      allNotes,
+      folderNoteSeeds,
+    );
 
-    for (const note of notes) {
-      await db.notes.delete(note.id);
+    if (idsToDelete.length > 0) {
+      await db.assets.where("noteId").anyOf(idsToDelete).delete();
+      await db.notes.bulkDelete(idsToDelete);
     }
 
     await db.folders.delete(id);

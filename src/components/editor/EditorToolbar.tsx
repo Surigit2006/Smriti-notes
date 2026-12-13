@@ -137,7 +137,11 @@ export default function EditorToolbar({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k" &&
+        editor.isFocused
+      ) {
         e.preventDefault();
         handleOpenLinkPopover();
       }
@@ -145,7 +149,7 @@ export default function EditorToolbar({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [editor]);
 
   useEffect(() => {
     const update = () => forceUpdate((value) => value + 1);
