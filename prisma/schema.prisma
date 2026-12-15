@@ -1,0 +1,147 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id            String       @id
+  name          String
+  email         String       @unique
+  emailVerified Boolean      @default(false)
+  image         String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  sessions    Session[]
+  accounts    Account[]
+  folders     Folder[]
+  notes       Note[]
+  stickyNotes StickyNote[]
+  assets      Asset[]
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+model Folder {
+  id              String    @id
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name            String
+  isTrashed       Boolean   @default(false)
+  createdAt       DateTime
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  deletedAt       DateTime?
+
+  notes Note[]
+
+  @@index([userId, serverUpdatedAt])
+}
+
+model Note {
+  id                  String    @id
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folderId            String?
+  folder              Folder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  parentId            String?
+  title               String    @default("")
+  content             String    @default("")
+  kind                String    @default("note")
+  sketchbookData      String?
+  isPinned            Boolean   @default(false)
+  isTrashed           Boolean   @default(false)
+  createdAt           DateTime
+  updatedAt           DateTime
+  lastOpenedAt        DateTime?
+  trashedAt           DateTime?
+  trashedWithFolderId String?
+  serverUpdatedAt     DateTime  @default(now()) @updatedAt
+  deletedAt           DateTime?
+
+  assets Asset[]
+
+  @@index([userId, serverUpdatedAt])
+  @@index([userId, folderId])
+  @@index([userId, parentId])
+}
+
+model StickyNote {
+  id              String    @id
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  content         String    @default("")
+  color           String    @default("amber")
+  isPinned        Boolean   @default(false)
+  createdAt       DateTime
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  deletedAt       DateTime?
+
+  @@index([userId, serverUpdatedAt])
+}
+
+model Asset {
+  id              String    @id
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  noteId          String
+  note            Note      @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  storageKey      String
+  mime            String
+  name            String?
+  size            Int
+  data            Bytes?
+  createdAt       DateTime
+  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  deletedAt       DateTime?
+
+  @@index([userId, serverUpdatedAt])
+  @@index([noteId])
+}

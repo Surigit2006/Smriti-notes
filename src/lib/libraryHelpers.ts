@@ -3,6 +3,7 @@ import type {
   LocalNote,
   LocalWorkbench,
 } from "@/database/dexie";
+import { getLocalAsset } from "@/database/assets";
 
 /**
  * Strips HTML tags and normalizes whitespace for plain-text previews and search.
@@ -89,11 +90,13 @@ export function resolveAssetOwner(
 /**
  * Triggers a client-side download for a LocalAsset Blob and revokes the URL cleanly.
  */
-export function downloadLocalAsset(asset: LocalAsset): void {
-  const url = URL.createObjectURL(asset.blob);
+export async function downloadLocalAsset(asset: LocalAsset): Promise<void> {
+  const resolved = asset.needsDownload ? await getLocalAsset(asset.id) : asset;
+  if (!resolved?.blob) return;
+  const url = URL.createObjectURL(resolved.blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = asset.name || "asset";
+  anchor.download = resolved.name || "asset";
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

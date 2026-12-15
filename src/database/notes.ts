@@ -6,6 +6,12 @@ import type {
   SketchbookMode,
 } from "@/database/dexie";
 import {
+  enqueueSyncMutation,
+  notifyOutboxChanged,
+  toSyncFolderPayload,
+  toSyncNotePayload,
+} from "@/database/syncOutbox";
+import {
   createDefaultSketchbookData,
   serializeSketchbookData,
 } from "@/lib/sketchbookHelpers";
@@ -53,6 +59,11 @@ async function requireFolder(id: string): Promise<LocalFolder> {
   return folder;
 }
 
+async function getCurrentOwnerId(): Promise<string | null> {
+  const entry = await db.syncMeta.get("activeUserId");
+  return entry?.value ?? null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Notes                                                                       */
 /* -------------------------------------------------------------------------- */
@@ -97,25 +108,40 @@ export async function createLocalNote(
         )
       : undefined;
 
-  const note: LocalNote = {
-    id: crypto.randomUUID(),
-    folderId: resolvedFolderId,
-    parentId,
-    title,
-    content,
-    kind,
-    ...(sketchbookData !== undefined ? { sketchbookData } : {}),
-    isPinned: false,
-    isTrashed: false,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    lastOpenedAt: timestamp,
-    trashedAt: null,
-    syncStatus: "pending",
-  };
+  let createdNote!: LocalNote;
 
-  await db.notes.add(note);
-  return note;
+  await db.transaction("rw", [db.notes, db.syncOutbox, db.syncMeta], async () => {
+    const ownerId = await getCurrentOwnerId();
+    createdNote = {
+      id: crypto.randomUUID(),
+      ownerId,
+      folderId: resolvedFolderId,
+      parentId,
+      title,
+      content,
+      kind,
+      ...(sketchbookData !== undefined ? { sketchbookData } : {}),
+      isPinned: false,
+      isTrashed: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lastOpenedAt: timestamp,
+      trashedAt: null,
+      syncStatus: "pending",
+    };
+
+    await db.notes.add(createdNote);
+    await enqueueSyncMutation(
+      "note",
+      createdNote.id,
+      "upsert",
+      toSyncNotePayload(createdNote),
+      timestamp,
+    );
+  });
+
+  notifyOutboxChanged();
+  return createdNote;
 }
 
 export async function getLocalNotes(): Promise<LocalNote[]> {
@@ -153,11 +179,32 @@ export async function updateLocalNote(
     }
   }
 
-  await db.notes.update(id, {
-    ...changes,
-    updatedAt: now(),
-    syncStatus: "pending",
+  const timestamp = now();
+  await db.transaction("rw", [db.notes, db.syncOutbox], async () => {
+    const latest = (await db.notes.get(id)) ?? existing;
+    const updated: LocalNote = {
+      ...latest,
+      ...changes,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    };
+
+    await db.notes.update(id, {
+      ...changes,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    });
+
+    await enqueueSyncMutation(
+      "note",
+      id,
+      "upsert",
+      toSyncNotePayload(updated),
+      timestamp,
+    );
   });
+
+  notifyOutboxChanged();
 }
 
 export async function openLocalNote(id: string): Promise<LocalNote> {
@@ -199,11 +246,29 @@ export async function togglePinLocalNote(id: string): Promise<void> {
     throw new Error("Restore the note before pinning it.");
   }
 
-  await db.notes.update(id, {
-    isPinned: !note.isPinned,
-    updatedAt: now(),
-    syncStatus: "pending",
+  const timestamp = now();
+  await db.transaction("rw", [db.notes, db.syncOutbox], async () => {
+    const latest = (await db.notes.get(id)) ?? note;
+    const nextPinned = !latest.isPinned;
+    await db.notes.update(id, {
+      isPinned: nextPinned,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    });
+    await enqueueSyncMutation(
+      "note",
+      id,
+      "upsert",
+      toSyncNotePayload({
+        ...latest,
+        isPinned: nextPinned,
+        updatedAt: timestamp,
+      }),
+      timestamp,
+    );
   });
+
+  notifyOutboxChanged();
 }
 
 async function collectDescendantIdsFromNotes(
@@ -246,24 +311,35 @@ export async function trashLocalNote(id: string): Promise<void> {
   await requireNote(id);
   const timestamp = now();
 
-  await db.transaction("rw", db.notes, async () => {
+  await db.transaction("rw", [db.notes, db.syncOutbox], async () => {
     const allNotes = await db.notes.toArray();
     const idsToTrash = await collectDescendantIdsFromNotes(allNotes, [id]);
     const noteById = new Map(allNotes.map((n) => [n.id, n]));
 
     for (const targetId of idsToTrash) {
       const current = noteById.get(targetId);
-      if (current?.isTrashed) continue;
+      if (!current || current.isTrashed) continue;
 
-      await db.notes.update(targetId, {
+      const patch: Partial<LocalNote> = {
         isTrashed: true,
         trashedAt: timestamp,
         trashedWithFolderId: null,
         updatedAt: timestamp,
         syncStatus: "pending",
-      });
+      };
+
+      await db.notes.update(targetId, patch);
+      await enqueueSyncMutation(
+        "note",
+        targetId,
+        "upsert",
+        toSyncNotePayload({ ...current, ...patch }),
+        timestamp,
+      );
     }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function getTrashedNotes(): Promise<LocalNote[]> {
@@ -276,7 +352,7 @@ export async function restoreLocalNoteFromTrash(
 ): Promise<void> {
   const note = await requireNote(id);
 
-  await db.transaction("rw", [db.notes, db.folders], async () => {
+  await db.transaction("rw", [db.notes, db.folders, db.syncOutbox], async () => {
     const allNotes = await db.notes.toArray();
     const idsToRestore = await collectDescendantIdsFromNotes(allNotes, [id]);
     const noteById = new Map(allNotes.map((n) => [n.id, n]));
@@ -302,35 +378,66 @@ export async function restoreLocalNoteFromTrash(
     const timestamp = now();
     for (const targetId of idsToRestore) {
       const targetNote = noteById.get(targetId);
-      await db.notes.update(targetId, {
+      if (!targetNote) continue;
+
+      const patch: Partial<LocalNote> = {
         isTrashed: false,
         trashedAt: null,
         trashedWithFolderId: null,
         ...(targetId === id ? { parentId } : {}),
-        ...(detachTrashedFolder && targetNote?.folderId === note.folderId
+        ...(detachTrashedFolder && targetNote.folderId === note.folderId
           ? { folderId: null }
           : {}),
         updatedAt: timestamp,
         syncStatus: "pending",
-      });
+      };
+
+      await db.notes.update(targetId, patch);
+      await enqueueSyncMutation(
+        "note",
+        targetId,
+        "upsert",
+        toSyncNotePayload({ ...targetNote, ...patch }),
+        timestamp,
+      );
     }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function permanentlyDeleteLocalNote(
   id: string,
 ): Promise<void> {
-  await db.transaction("rw", [db.notes, db.assets], async () => {
+  const timestamp = now();
+
+  await db.transaction("rw", [db.notes, db.assets, db.syncOutbox], async () => {
     const idsToDelete = await collectDescendantIds(id);
     if (idsToDelete.length === 0) return;
 
+    const assetsToDelete = await db.assets
+      .where("noteId")
+      .anyOf(idsToDelete)
+      .toArray();
+
     await db.assets.where("noteId").anyOf(idsToDelete).delete();
     await db.notes.bulkDelete(idsToDelete);
+
+    for (const asset of assetsToDelete) {
+      await enqueueSyncMutation("asset", asset.id, "delete", null, timestamp);
+    }
+    for (const noteId of idsToDelete) {
+      await enqueueSyncMutation("note", noteId, "delete", null, timestamp);
+    }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function emptyLocalTrash(): Promise<void> {
-  await db.transaction("rw", [db.notes, db.assets], async () => {
+  const timestamp = now();
+
+  await db.transaction("rw", [db.notes, db.assets, db.syncOutbox], async () => {
     const allNotes = await db.notes.toArray();
     const trashedSeeds = allNotes.filter((n) => n.isTrashed).map((n) => n.id);
     if (trashedSeeds.length === 0) return;
@@ -339,9 +446,23 @@ export async function emptyLocalTrash(): Promise<void> {
       allNotes,
       trashedSeeds,
     );
+    const assetsToDelete = await db.assets
+      .where("noteId")
+      .anyOf(idsToDelete)
+      .toArray();
+
     await db.assets.where("noteId").anyOf(idsToDelete).delete();
     await db.notes.bulkDelete(idsToDelete);
+
+    for (const asset of assetsToDelete) {
+      await enqueueSyncMutation("asset", asset.id, "delete", null, timestamp);
+    }
+    for (const noteId of idsToDelete) {
+      await enqueueSyncMutation("note", noteId, "delete", null, timestamp);
+    }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function moveLocalNoteToFolder(
@@ -391,17 +512,35 @@ export async function createLocalFolder(
   }
 
   const timestamp = now();
+  let folder!: LocalFolder;
 
-  const folder: LocalFolder = {
-    id: crypto.randomUUID(),
-    name: trimmedName,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    isTrashed: false,
-    syncStatus: "pending",
-  };
+  await db.transaction(
+    "rw",
+    [db.folders, db.syncOutbox, db.syncMeta],
+    async () => {
+      const ownerId = await getCurrentOwnerId();
+      folder = {
+        id: crypto.randomUUID(),
+        ownerId,
+        name: trimmedName,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        isTrashed: false,
+        syncStatus: "pending",
+      };
 
-  await db.folders.add(folder);
+      await db.folders.add(folder);
+      await enqueueSyncMutation(
+        "folder",
+        folder.id,
+        "upsert",
+        toSyncFolderPayload(folder),
+        timestamp,
+      );
+    },
+  );
+
+  notifyOutboxChanged();
   return folder;
 }
 
@@ -436,42 +575,83 @@ export async function renameLocalFolder(
     throw new Error("A folder with this name already exists.");
   }
 
-  await db.folders.update(id, {
-    name: trimmedName,
-    updatedAt: now(),
-    syncStatus: "pending",
+  const timestamp = now();
+  await db.transaction("rw", [db.folders, db.syncOutbox], async () => {
+    const latest = (await db.folders.get(id)) ?? folder;
+    await db.folders.update(id, {
+      name: trimmedName,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    });
+    await enqueueSyncMutation(
+      "folder",
+      id,
+      "upsert",
+      toSyncFolderPayload({
+        ...latest,
+        name: trimmedName,
+        updatedAt: timestamp,
+      }),
+      timestamp,
+    );
   });
+
+  notifyOutboxChanged();
 }
 
 export async function deleteLocalFolder(id: string): Promise<void> {
   await requireFolder(id);
+  const timestamp = now();
 
-  await db.transaction("rw", db.notes, db.folders, async () => {
+  await db.transaction("rw", [db.notes, db.folders, db.syncOutbox], async () => {
     const notes = await db.notes.where("folderId").equals(id).toArray();
 
     for (const note of notes) {
-      await db.notes.update(note.id, {
+      const patch: Partial<LocalNote> = {
         folderId: null,
-        updatedAt: now(),
+        updatedAt: timestamp,
         syncStatus: "pending",
-      });
+      };
+      await db.notes.update(note.id, patch);
+      await enqueueSyncMutation(
+        "note",
+        note.id,
+        "upsert",
+        toSyncNotePayload({ ...note, ...patch }),
+        timestamp,
+      );
     }
 
     await db.folders.delete(id);
+    await enqueueSyncMutation("folder", id, "delete", null, timestamp);
   });
+
+  notifyOutboxChanged();
 }
 
 export async function trashLocalFolder(id: string): Promise<void> {
-  await requireFolder(id);
+  const folder = await requireFolder(id);
 
   const timestamp = now();
 
-  await db.transaction("rw", db.notes, db.folders, async () => {
+  await db.transaction("rw", [db.notes, db.folders, db.syncOutbox], async () => {
+    const latestFolder = (await db.folders.get(id)) ?? folder;
     await db.folders.update(id, {
       isTrashed: true,
       updatedAt: timestamp,
       syncStatus: "pending",
     });
+    await enqueueSyncMutation(
+      "folder",
+      id,
+      "upsert",
+      toSyncFolderPayload({
+        ...latestFolder,
+        isTrashed: true,
+        updatedAt: timestamp,
+      }),
+      timestamp,
+    );
 
     const allNotes = await db.notes.toArray();
     const folderNoteSeeds = allNotes
@@ -488,15 +668,26 @@ export async function trashLocalFolder(id: string): Promise<void> {
       // Preserve notes that were already individually trashed prior to folder trash
       if (!current || current.isTrashed) continue;
 
-      await db.notes.update(targetId, {
+      const patch: Partial<LocalNote> = {
         isTrashed: true,
         trashedAt: timestamp,
         trashedWithFolderId: id,
         updatedAt: timestamp,
         syncStatus: "pending",
-      });
+      };
+
+      await db.notes.update(targetId, patch);
+      await enqueueSyncMutation(
+        "note",
+        targetId,
+        "upsert",
+        toSyncNotePayload({ ...current, ...patch }),
+        timestamp,
+      );
     }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function getTrashedFolders(): Promise<LocalFolder[]> {
@@ -507,16 +698,28 @@ export async function getTrashedFolders(): Promise<LocalFolder[]> {
 export async function restoreLocalFolderFromTrash(
   id: string,
 ): Promise<void> {
-  await requireFolder(id);
+  const folder = await requireFolder(id);
 
   const timestamp = now();
 
-  await db.transaction("rw", db.notes, db.folders, async () => {
+  await db.transaction("rw", [db.notes, db.folders, db.syncOutbox], async () => {
+    const latestFolder = (await db.folders.get(id)) ?? folder;
     await db.folders.update(id, {
       isTrashed: false,
       updatedAt: timestamp,
       syncStatus: "pending",
     });
+    await enqueueSyncMutation(
+      "folder",
+      id,
+      "upsert",
+      toSyncFolderPayload({
+        ...latestFolder,
+        isTrashed: false,
+        updatedAt: timestamp,
+      }),
+      timestamp,
+    );
 
     const allNotes = await db.notes.toArray();
     for (const note of allNotes) {
@@ -526,35 +729,66 @@ export async function restoreLocalFolderFromTrash(
         (note.folderId === id && note.trashedWithFolderId === undefined);
       if (!shouldRestore) continue;
 
-      await db.notes.update(note.id, {
+      const patch: Partial<LocalNote> = {
         isTrashed: false,
         trashedAt: null,
         trashedWithFolderId: null,
         updatedAt: timestamp,
         syncStatus: "pending",
-      });
+      };
+
+      await db.notes.update(note.id, patch);
+      await enqueueSyncMutation(
+        "note",
+        note.id,
+        "upsert",
+        toSyncNotePayload({ ...note, ...patch }),
+        timestamp,
+      );
     }
   });
+
+  notifyOutboxChanged();
 }
 
 export async function permanentlyDeleteLocalFolder(
   id: string,
 ): Promise<void> {
-  await db.transaction("rw", [db.notes, db.folders, db.assets], async () => {
-    const allNotes = await db.notes.toArray();
-    const folderNoteSeeds = allNotes
-      .filter((n) => n.folderId === id)
-      .map((n) => n.id);
-    const idsToDelete = await collectDescendantIdsFromNotes(
-      allNotes,
-      folderNoteSeeds,
-    );
+  const timestamp = now();
 
-    if (idsToDelete.length > 0) {
-      await db.assets.where("noteId").anyOf(idsToDelete).delete();
-      await db.notes.bulkDelete(idsToDelete);
-    }
+  await db.transaction(
+    "rw",
+    [db.notes, db.folders, db.assets, db.syncOutbox],
+    async () => {
+      const allNotes = await db.notes.toArray();
+      const folderNoteSeeds = allNotes
+        .filter((n) => n.folderId === id)
+        .map((n) => n.id);
+      const idsToDelete = await collectDescendantIdsFromNotes(
+        allNotes,
+        folderNoteSeeds,
+      );
 
-    await db.folders.delete(id);
-  });
+      if (idsToDelete.length > 0) {
+        const assetsToDelete = await db.assets
+          .where("noteId")
+          .anyOf(idsToDelete)
+          .toArray();
+        await db.assets.where("noteId").anyOf(idsToDelete).delete();
+        await db.notes.bulkDelete(idsToDelete);
+
+        for (const asset of assetsToDelete) {
+          await enqueueSyncMutation("asset", asset.id, "delete", null, timestamp);
+        }
+        for (const noteId of idsToDelete) {
+          await enqueueSyncMutation("note", noteId, "delete", null, timestamp);
+        }
+      }
+
+      await db.folders.delete(id);
+      await enqueueSyncMutation("folder", id, "delete", null, timestamp);
+    },
+  );
+
+  notifyOutboxChanged();
 }

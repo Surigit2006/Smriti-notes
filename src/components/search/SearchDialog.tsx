@@ -310,7 +310,7 @@ function SearchDialogInner({
 
         const meta = getFileTypeMeta(asset.mime, fileName);
         const Icon = meta.icon;
-        const sizeLabel = formatBytes(asset.blob.size);
+        const sizeLabel = formatBytes(asset.size ?? asset.blob.size);
 
         list.push({
           id: `asset:${asset.id}`,

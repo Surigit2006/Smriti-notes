@@ -1,4 +1,9 @@
 import { db, type LocalStickyNote, type StickyColor } from "@/database/dexie";
+import {
+  enqueueSyncMutation,
+  notifyOutboxChanged,
+  toSyncStickyPayload,
+} from "@/database/syncOutbox";
 
 function now(): string {
   return new Date().toISOString();
@@ -17,16 +22,36 @@ export async function createStickyNote(
   color: StickyColor = "amber",
 ): Promise<LocalStickyNote> {
   const timestamp = now();
-  const sticky: LocalStickyNote = {
-    id: crypto.randomUUID(),
-    content,
-    color,
-    isPinned: false,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  };
+  let sticky!: LocalStickyNote;
 
-  await db.stickyNotes.add(sticky);
+  await db.transaction(
+    "rw",
+    [db.stickyNotes, db.syncOutbox, db.syncMeta],
+    async () => {
+      const ownerEntry = await db.syncMeta.get("activeUserId");
+      sticky = {
+        id: crypto.randomUUID(),
+        ownerId: ownerEntry?.value ?? null,
+        content,
+        color,
+        isPinned: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        syncStatus: "pending",
+      };
+
+      await db.stickyNotes.add(sticky);
+      await enqueueSyncMutation(
+        "stickyNote",
+        sticky.id,
+        "upsert",
+        toSyncStickyPayload(sticky),
+        timestamp,
+      );
+    },
+  );
+
+  notifyOutboxChanged();
   return sticky;
 }
 
@@ -34,12 +59,44 @@ export async function updateStickyNote(
   id: string,
   changes: Partial<Pick<LocalStickyNote, "content" | "color" | "isPinned">>,
 ): Promise<void> {
-  await db.stickyNotes.update(id, {
-    ...changes,
-    updatedAt: now(),
+  const timestamp = now();
+
+  await db.transaction("rw", [db.stickyNotes, db.syncOutbox], async () => {
+    const existing = await db.stickyNotes.get(id);
+    if (!existing) return;
+
+    const updated: LocalStickyNote = {
+      ...existing,
+      ...changes,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    };
+
+    await db.stickyNotes.update(id, {
+      ...changes,
+      updatedAt: timestamp,
+      syncStatus: "pending",
+    });
+
+    await enqueueSyncMutation(
+      "stickyNote",
+      id,
+      "upsert",
+      toSyncStickyPayload(updated),
+      timestamp,
+    );
   });
+
+  notifyOutboxChanged();
 }
 
 export async function deleteStickyNote(id: string): Promise<void> {
-  await db.stickyNotes.delete(id);
+  const timestamp = now();
+
+  await db.transaction("rw", [db.stickyNotes, db.syncOutbox], async () => {
+    await db.stickyNotes.delete(id);
+    await enqueueSyncMutation("stickyNote", id, "delete", null, timestamp);
+  });
+
+  notifyOutboxChanged();
 }

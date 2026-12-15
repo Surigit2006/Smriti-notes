@@ -1,0 +1,619 @@
+import { NextResponse } from "next/server";
+import { getAuthenticatedUser } from "@/lib/auth-session";
+import { getPrisma } from "@/lib/db/prisma";
+import { deleteR2Object, isR2Configured } from "@/lib/storage/r2";
+import type {
+  SyncAssetPayload,
+  SyncEntityType,
+  SyncFolderPayload,
+  SyncMutationInput,
+  SyncNotePayload,
+  SyncPushRequest,
+  SyncPushResponse,
+  SyncStickyNotePayload,
+} from "@/lib/sync/types";
+
+const ENTITY_ORDER: Record<SyncEntityType, number> = {
+  folder: 1,
+  note: 2,
+  stickyNote: 3,
+  asset: 4,
+};
+
+function parseIsoDate(value: string | null | undefined, fallback: Date): Date {
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+}
+
+function parseOptionalIsoDate(
+  value: string | null | undefined,
+): Date | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function sortMutations(mutations: SyncMutationInput[]): SyncMutationInput[] {
+  const upserts = mutations
+    .filter((m) => m.operation === "upsert")
+    .sort((a, b) => ENTITY_ORDER[a.entityType] - ENTITY_ORDER[b.entityType]);
+  const deletes = mutations
+    .filter((m) => m.operation === "delete")
+    .sort((a, b) => ENTITY_ORDER[b.entityType] - ENTITY_ORDER[a.entityType]);
+  return [...upserts, ...deletes];
+}
+
+export async function POST(request: Request) {
+  const user = await getAuthenticatedUser(request);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: SyncPushRequest;
+  try {
+    body = (await request.json()) as SyncPushRequest;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  if (!Array.isArray(body?.mutations)) {
+    return NextResponse.json(
+      { error: "mutations array is required." },
+      { status: 400 },
+    );
+  }
+
+  const prisma = getPrisma();
+  const appliedIds: SyncPushResponse["appliedIds"] = [];
+  const rejected: SyncPushResponse["rejected"] = [];
+  const r2KeysToDelete: string[] = [];
+
+  const ordered = sortMutations(body.mutations);
+  const now = new Date();
+
+  const folderIdsToFetch = new Set<string>();
+  const noteIdsToFetch = new Set<string>();
+  const stickyIdsToFetch = new Set<string>();
+  const assetIdsToFetch = new Set<string>();
+
+  for (const m of ordered) {
+    if (!m.entityId) continue;
+    if (m.entityType === "folder") {
+      folderIdsToFetch.add(m.entityId);
+    } else if (m.entityType === "note") {
+      noteIdsToFetch.add(m.entityId);
+      const notePayload = m.payload as SyncNotePayload | null;
+      if (notePayload?.folderId) folderIdsToFetch.add(notePayload.folderId);
+    } else if (m.entityType === "stickyNote") {
+      stickyIdsToFetch.add(m.entityId);
+    } else if (m.entityType === "asset") {
+      assetIdsToFetch.add(m.entityId);
+      const assetPayload = m.payload as SyncAssetPayload | null;
+      if (assetPayload?.noteId) noteIdsToFetch.add(assetPayload.noteId);
+    }
+  }
+
+  await prisma.$transaction(
+    async (tx) => {
+      // Preload all referenced records in 4 batched queries to avoid N+1 round-trips.
+      const [existingFolders, existingNotes, existingStickies, existingAssets] =
+        await Promise.all([
+          folderIdsToFetch.size > 0
+            ? tx.folder.findMany({
+                where: { id: { in: Array.from(folderIdsToFetch) } },
+                select: {
+                  id: true,
+                  userId: true,
+                  updatedAt: true,
+                  deletedAt: true,
+                  serverUpdatedAt: true,
+                },
+              })
+            : Promise.resolve([]),
+          noteIdsToFetch.size > 0
+            ? tx.note.findMany({
+                where: { id: { in: Array.from(noteIdsToFetch) } },
+                select: {
+                  id: true,
+                  userId: true,
+                  updatedAt: true,
+                  deletedAt: true,
+                  serverUpdatedAt: true,
+                },
+              })
+            : Promise.resolve([]),
+          stickyIdsToFetch.size > 0
+            ? tx.stickyNote.findMany({
+                where: { id: { in: Array.from(stickyIdsToFetch) } },
+                select: {
+                  id: true,
+                  userId: true,
+                  updatedAt: true,
+                  deletedAt: true,
+                  serverUpdatedAt: true,
+                },
+              })
+            : Promise.resolve([]),
+          assetIdsToFetch.size > 0
+            ? tx.asset.findMany({
+                where: { id: { in: Array.from(assetIdsToFetch) } },
+                select: {
+                  id: true,
+                  userId: true,
+                  storageKey: true,
+                  deletedAt: true,
+                  serverUpdatedAt: true,
+                },
+              })
+            : Promise.resolve([]),
+        ]);
+
+      const folderMap = new Map(existingFolders.map((f) => [f.id, f]));
+      const noteMap = new Map(existingNotes.map((n) => [n.id, n]));
+      const stickyMap = new Map(existingStickies.map((s) => [s.id, s]));
+      const assetMap = new Map(existingAssets.map((a) => [a.id, a]));
+
+      for (const mutation of ordered) {
+        const {
+          seq,
+          entityType,
+          entityId,
+          operation,
+          payload,
+          clientUpdatedAt,
+        } = mutation;
+        const clientDate = parseIsoDate(clientUpdatedAt, now);
+
+        if (!entityId) {
+          rejected.push({
+            seq,
+            entityType,
+            entityId: "",
+            reason: "missing_entity_id",
+          });
+          continue;
+        }
+
+        if (entityType === "folder") {
+          const existing = folderMap.get(entityId);
+          if (existing && existing.userId !== user.id) {
+            rejected.push({ seq, entityType, entityId, reason: "forbidden" });
+            continue;
+          }
+
+          if (operation === "delete") {
+            if (existing) {
+              const updated = await tx.folder.update({
+                where: { id: entityId },
+                data: { deletedAt: now },
+              });
+              await tx.note.updateMany({
+                where: { userId: user.id, folderId: entityId, deletedAt: null },
+                data: { folderId: null },
+              });
+              folderMap.set(entityId, { ...existing, deletedAt: now });
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: updated.serverUpdatedAt.toISOString(),
+              });
+            } else {
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: now.toISOString(),
+              });
+            }
+            continue;
+          }
+
+          const folder = payload as SyncFolderPayload | null;
+          if (!folder) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_payload",
+            });
+            continue;
+          }
+
+          if (
+            existing &&
+            (existing.deletedAt !== null ||
+              existing.updatedAt.getTime() > clientDate.getTime())
+          ) {
+            appliedIds.push({
+              seq,
+              entityType,
+              entityId,
+              serverUpdatedAt: existing.serverUpdatedAt.toISOString(),
+            });
+            continue;
+          }
+
+          const saved = await tx.folder.upsert({
+            where: { id: entityId },
+            create: {
+              id: entityId,
+              userId: user.id,
+              name: folder.name,
+              isTrashed: Boolean(folder.isTrashed),
+              createdAt: parseIsoDate(folder.createdAt, clientDate),
+              updatedAt: parseIsoDate(folder.updatedAt, clientDate),
+            },
+            update: {
+              name: folder.name,
+              isTrashed: Boolean(folder.isTrashed),
+              updatedAt: parseIsoDate(folder.updatedAt, clientDate),
+              deletedAt: null,
+            },
+          });
+
+          folderMap.set(entityId, {
+            id: saved.id,
+            userId: saved.userId,
+            updatedAt: saved.updatedAt,
+            deletedAt: saved.deletedAt,
+            serverUpdatedAt: saved.serverUpdatedAt,
+          });
+          appliedIds.push({
+            seq,
+            entityType,
+            entityId,
+            serverUpdatedAt: saved.serverUpdatedAt.toISOString(),
+          });
+          continue;
+        }
+
+        if (entityType === "note") {
+          const existing = noteMap.get(entityId);
+          if (existing && existing.userId !== user.id) {
+            rejected.push({ seq, entityType, entityId, reason: "forbidden" });
+            continue;
+          }
+
+          if (operation === "delete") {
+            if (existing) {
+              const linkedAssets = await tx.asset.findMany({
+                where: { noteId: entityId, userId: user.id, deletedAt: null },
+                select: { id: true, storageKey: true },
+              });
+              for (const asset of linkedAssets) {
+                if (asset.storageKey && !asset.storageKey.startsWith("db:")) {
+                  r2KeysToDelete.push(asset.storageKey);
+                }
+              }
+              if (linkedAssets.length > 0) {
+                await tx.asset.updateMany({
+                  where: { noteId: entityId, userId: user.id },
+                  data: { deletedAt: now, data: null },
+                });
+              }
+              const updated = await tx.note.update({
+                where: { id: entityId },
+                data: { deletedAt: now },
+              });
+              noteMap.set(entityId, { ...existing, deletedAt: now });
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: updated.serverUpdatedAt.toISOString(),
+              });
+            } else {
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: now.toISOString(),
+              });
+            }
+            continue;
+          }
+
+          const note = payload as SyncNotePayload | null;
+          if (!note) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_payload",
+            });
+            continue;
+          }
+
+          if (
+            existing &&
+            (existing.deletedAt !== null ||
+              existing.updatedAt.getTime() > clientDate.getTime())
+          ) {
+            appliedIds.push({
+              seq,
+              entityType,
+              entityId,
+              serverUpdatedAt: existing.serverUpdatedAt.toISOString(),
+            });
+            continue;
+          }
+
+          let resolvedFolderId: string | null = note.folderId ?? null;
+          if (resolvedFolderId) {
+            const folderRow = folderMap.get(resolvedFolderId);
+            if (
+              !folderRow ||
+              folderRow.userId !== user.id ||
+              folderRow.deletedAt !== null
+            ) {
+              resolvedFolderId = null;
+            }
+          }
+
+          const saved = await tx.note.upsert({
+            where: { id: entityId },
+            create: {
+              id: entityId,
+              userId: user.id,
+              folderId: resolvedFolderId,
+              parentId: note.parentId ?? null,
+              title: note.title ?? "",
+              content: note.content ?? "",
+              kind: note.kind === "sketchbook" ? "sketchbook" : "note",
+              sketchbookData: note.sketchbookData ?? null,
+              isPinned: Boolean(note.isPinned),
+              isTrashed: Boolean(note.isTrashed),
+              createdAt: parseIsoDate(note.createdAt, clientDate),
+              updatedAt: parseIsoDate(note.updatedAt, clientDate),
+              lastOpenedAt: parseOptionalIsoDate(note.lastOpenedAt),
+              trashedAt: parseOptionalIsoDate(note.trashedAt),
+              trashedWithFolderId: note.trashedWithFolderId ?? null,
+            },
+            update: {
+              folderId: resolvedFolderId,
+              parentId: note.parentId ?? null,
+              title: note.title ?? "",
+              content: note.content ?? "",
+              kind: note.kind === "sketchbook" ? "sketchbook" : "note",
+              sketchbookData: note.sketchbookData ?? null,
+              isPinned: Boolean(note.isPinned),
+              isTrashed: Boolean(note.isTrashed),
+              updatedAt: parseIsoDate(note.updatedAt, clientDate),
+              lastOpenedAt: parseOptionalIsoDate(note.lastOpenedAt),
+              trashedAt: parseOptionalIsoDate(note.trashedAt),
+              trashedWithFolderId: note.trashedWithFolderId ?? null,
+              deletedAt: null,
+            },
+          });
+
+          noteMap.set(entityId, {
+            id: saved.id,
+            userId: saved.userId,
+            updatedAt: saved.updatedAt,
+            deletedAt: saved.deletedAt,
+            serverUpdatedAt: saved.serverUpdatedAt,
+          });
+          appliedIds.push({
+            seq,
+            entityType,
+            entityId,
+            serverUpdatedAt: saved.serverUpdatedAt.toISOString(),
+          });
+          continue;
+        }
+
+        if (entityType === "stickyNote") {
+          const existing = stickyMap.get(entityId);
+          if (existing && existing.userId !== user.id) {
+            rejected.push({ seq, entityType, entityId, reason: "forbidden" });
+            continue;
+          }
+
+          if (operation === "delete") {
+            if (existing) {
+              const updated = await tx.stickyNote.update({
+                where: { id: entityId },
+                data: { deletedAt: now },
+              });
+              stickyMap.set(entityId, { ...existing, deletedAt: now });
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: updated.serverUpdatedAt.toISOString(),
+              });
+            } else {
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: now.toISOString(),
+              });
+            }
+            continue;
+          }
+
+          const sticky = payload as SyncStickyNotePayload | null;
+          if (!sticky) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_payload",
+            });
+            continue;
+          }
+
+          if (
+            existing &&
+            (existing.deletedAt !== null ||
+              existing.updatedAt.getTime() > clientDate.getTime())
+          ) {
+            appliedIds.push({
+              seq,
+              entityType,
+              entityId,
+              serverUpdatedAt: existing.serverUpdatedAt.toISOString(),
+            });
+            continue;
+          }
+
+          const saved = await tx.stickyNote.upsert({
+            where: { id: entityId },
+            create: {
+              id: entityId,
+              userId: user.id,
+              content: sticky.content ?? "",
+              color: sticky.color || "amber",
+              isPinned: Boolean(sticky.isPinned),
+              createdAt: parseIsoDate(sticky.createdAt, clientDate),
+              updatedAt: parseIsoDate(sticky.updatedAt, clientDate),
+            },
+            update: {
+              content: sticky.content ?? "",
+              color: sticky.color || "amber",
+              isPinned: Boolean(sticky.isPinned),
+              updatedAt: parseIsoDate(sticky.updatedAt, clientDate),
+              deletedAt: null,
+            },
+          });
+
+          stickyMap.set(entityId, {
+            id: saved.id,
+            userId: saved.userId,
+            updatedAt: saved.updatedAt,
+            deletedAt: saved.deletedAt,
+            serverUpdatedAt: saved.serverUpdatedAt,
+          });
+          appliedIds.push({
+            seq,
+            entityType,
+            entityId,
+            serverUpdatedAt: saved.serverUpdatedAt.toISOString(),
+          });
+          continue;
+        }
+
+        if (entityType === "asset") {
+          const existing = assetMap.get(entityId);
+          if (existing && existing.userId !== user.id) {
+            rejected.push({ seq, entityType, entityId, reason: "forbidden" });
+            continue;
+          }
+
+          if (operation === "delete") {
+            if (existing) {
+              if (existing.storageKey && !existing.storageKey.startsWith("db:")) {
+                r2KeysToDelete.push(existing.storageKey);
+              }
+              const updated = await tx.asset.update({
+                where: { id: entityId },
+                data: { deletedAt: now, data: null },
+              });
+              assetMap.set(entityId, { ...existing, deletedAt: now });
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: updated.serverUpdatedAt.toISOString(),
+              });
+            } else {
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: now.toISOString(),
+              });
+            }
+            continue;
+          }
+
+          const asset = payload as SyncAssetPayload | null;
+          if (!asset) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_payload",
+            });
+            continue;
+          }
+
+          if (existing?.deletedAt !== null && existing !== undefined) {
+            appliedIds.push({
+              seq,
+              entityType,
+              entityId,
+              serverUpdatedAt: existing.serverUpdatedAt.toISOString(),
+            });
+            continue;
+          }
+
+          const parentNote = noteMap.get(asset.noteId);
+          if (
+            !parentNote ||
+            parentNote.userId !== user.id ||
+            parentNote.deletedAt !== null
+          ) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_parent_note",
+            });
+            continue;
+          }
+
+          const saved = await tx.asset.upsert({
+            where: { id: entityId },
+            create: {
+              id: entityId,
+              userId: user.id,
+              noteId: asset.noteId,
+              storageKey: asset.storageKey,
+              mime: asset.mime || "application/octet-stream",
+              name: asset.name ?? null,
+              size: Math.max(0, Math.floor(asset.size || 0)),
+              createdAt: parseIsoDate(asset.createdAt, clientDate),
+            },
+            update: {
+              storageKey: asset.storageKey,
+              mime: asset.mime || "application/octet-stream",
+              name: asset.name ?? null,
+              size: Math.max(0, Math.floor(asset.size || 0)),
+              deletedAt: null,
+            },
+            select: {
+              id: true,
+              userId: true,
+              storageKey: true,
+              deletedAt: true,
+              serverUpdatedAt: true,
+            },
+          });
+
+          assetMap.set(entityId, saved);
+          appliedIds.push({
+            seq,
+            entityType,
+            entityId,
+            serverUpdatedAt: saved.serverUpdatedAt.toISOString(),
+          });
+        }
+      }
+    },
+    { maxWait: 10_000, timeout: 30_000 },
+  );
+
+  if (r2KeysToDelete.length > 0 && isR2Configured()) {
+    await Promise.allSettled(r2KeysToDelete.map((key) => deleteR2Object(key)));
+  }
+
+  return NextResponse.json({
+    appliedIds,
+    rejected,
+    serverTime: new Date().toISOString(),
+  } satisfies SyncPushResponse);
+}

@@ -31,6 +31,7 @@ import {
   getStickyNotes,
   updateStickyNote,
 } from "@/database/stickyNotes";
+import { subscribeRemoteSyncApplied } from "@/database/syncEngine";
 import { updateWorkbench } from "@/database/workbenches";
 import {
   createSketchbookSheet,
@@ -197,8 +198,24 @@ export default function HomePage() {
 
     void loadInitialData();
 
+    const unsubscribeSync = subscribeRemoteSyncApplied(() => {
+      void Promise.all([
+        getLocalNotes(),
+        getTrashedNotes(),
+        getLocalFolders(),
+        getStickyNotes(),
+      ]).then(([localNotes, trashNotes, localFolders, localStickies]) => {
+        if (cancelled) return;
+        setNotes(localNotes);
+        setTrashedNotes(trashNotes);
+        setFolders(localFolders);
+        setStickyNotes(localStickies);
+      });
+    });
+
     return () => {
       cancelled = true;
+      unsubscribeSync();
     };
   }, []);
 

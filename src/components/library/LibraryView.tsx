@@ -557,7 +557,7 @@ export default function LibraryView({
                     const meta = getFileTypeMeta(asset.mime, fileName);
                     const Icon = meta.icon;
                     const owner = resolveAssetOwner(asset, noteMap, workbenchMap);
-                    const sizeLabel = formatBytes(asset.blob.size);
+                    const sizeLabel = formatBytes(asset.size ?? asset.blob.size);
 
                     return (
                       <div

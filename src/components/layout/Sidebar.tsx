@@ -11,13 +11,17 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   ChevronRight,
+  Cloud,
+  CloudOff,
   FileText,
   Folder,
   FolderOpen,
   Home,
   LayoutGrid,
   Library,
+  Loader2,
   LogIn,
+  LogOut,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -25,6 +29,7 @@ import {
   PenTool,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from "lucide-react";
@@ -32,6 +37,7 @@ import {
 import type { LocalFolder, LocalNote } from "@/database/dexie";
 import NoteList, { NOTE_DRAG_TYPE } from "@/components/notes/NoteList";
 import ThemePicker from "@/components/theme/ThemePicker";
+import { useSyncStatus } from "@/components/SyncProvider";
 
 interface SidebarProps {
   notes?: LocalNote[];
@@ -128,6 +134,13 @@ export default function Sidebar({
   onCreateSubpage,
 }: SidebarProps) {
   const router = useRouter();
+  const {
+    user: syncUser,
+    state: syncState,
+    pendingCount,
+    triggerSync,
+    signOut,
+  } = useSyncStatus();
 
   const [collapsed, setCollapsed] = useState(false);
   const [collectionsOpen, setCollectionsOpen] = useState(true);
@@ -703,15 +716,41 @@ export default function Sidebar({
 
           <ThemePicker />
 
-          <button
-            type="button"
-            onClick={() => router.push("/login")}
-            title="Login"
-            aria-label="Login"
-            className={railButton}
-          >
-            <LogIn size={18} />
-          </button>
+          {syncUser ? (
+            <button
+              type="button"
+              onClick={() => void triggerSync()}
+              title={
+                syncState === "syncing"
+                  ? "Syncing…"
+                  : syncState === "offline"
+                    ? "Offline"
+                    : pendingCount > 0
+                      ? `${pendingCount} pending — click to sync`
+                      : `Synced (${syncUser.email})`
+              }
+              aria-label="Cloud sync status"
+              className={railButton}
+            >
+              {syncState === "syncing" ? (
+                <Loader2 size={18} className="animate-spin" />
+              ) : syncState === "offline" ? (
+                <CloudOff size={18} />
+              ) : (
+                <Cloud size={18} />
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => router.push("/login")}
+              title="Sign in to sync"
+              aria-label="Login"
+              className={railButton}
+            >
+              <LogIn size={18} />
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -967,14 +1006,65 @@ export default function Sidebar({
         </button>
 
         <div className="flex items-center gap-1 pt-1">
-          <button
-            type="button"
-            onClick={() => router.push("/login")}
-            className={`${navButton} min-w-0 flex-1 ${inactiveStyle}`}
-          >
-            <LogIn size={15} className="ml-1 shrink-0" />
-            <span>Login</span>
-          </button>
+          {syncUser ? (
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
+              <button
+                type="button"
+                onClick={() => void triggerSync()}
+                title={
+                  syncState === "error"
+                    ? "Sync failed — click to retry"
+                    : "Click to sync now"
+                }
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                {syncState === "syncing" ? (
+                  <Loader2 size={14} className="shrink-0 animate-spin text-[var(--muted)]" />
+                ) : syncState === "offline" ? (
+                  <CloudOff size={14} className="shrink-0 text-amber-500" />
+                ) : syncState === "error" ? (
+                  <RefreshCw size={14} className="shrink-0 text-red-500" />
+                ) : (
+                  <Cloud size={14} className="shrink-0 text-emerald-500" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[12px] font-medium leading-tight">
+                    {syncUser.name || syncUser.email}
+                  </p>
+                  <p className="truncate text-[10px] text-[var(--muted)]">
+                    {syncState === "syncing"
+                      ? "Syncing…"
+                      : syncState === "offline"
+                        ? `Offline${pendingCount > 0 ? ` · ${pendingCount} pending` : ""}`
+                        : syncState === "error"
+                          ? "Sync error · retry"
+                          : pendingCount > 0
+                            ? `${pendingCount} pending`
+                            : "Cloud synced"}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                title="Sign out"
+                aria-label="Sign out"
+                className={miniButton}
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => router.push("/login")}
+              className={`${navButton} min-w-0 flex-1 ${inactiveStyle}`}
+            >
+              <LogIn size={15} className="ml-1 shrink-0" />
+              <span>Sign in to sync</span>
+            </button>
+          )}
 
           <ThemePicker />
         </div>

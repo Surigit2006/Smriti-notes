@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CloudOff, Wifi } from "lucide-react";
+import { useSyncStatus } from "@/components/SyncProvider";
 
 function subscribeOnlineStatus(callback: () => void) {
   window.addEventListener("online", callback);
@@ -14,6 +15,7 @@ function subscribeOnlineStatus(callback: () => void) {
 }
 
 export default function OfflineIndicator() {
+  const { user, pendingCount } = useSyncStatus();
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     () => navigator.onLine,
@@ -69,8 +71,14 @@ export default function OfflineIndicator() {
       {isOnline ? <Wifi size={16} /> : <CloudOff size={16} />}
       <span>
         {isOnline
-          ? "Back online — local changes are saved on this device"
-          : "You're offline — your local notes remain available on this device"}
+          ? user
+            ? pendingCount > 0
+              ? `Back online — syncing ${pendingCount} pending change${pendingCount === 1 ? "" : "s"}`
+              : "Back online — cloud sync active"
+            : "Back online — local changes are saved on this device"
+          : user
+            ? "You're offline — changes save locally and sync when back online"
+            : "You're offline — your local notes remain available on this device"}
       </span>
     </div>
   );

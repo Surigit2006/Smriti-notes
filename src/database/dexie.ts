@@ -1,4 +1,9 @@
 import Dexie, { type Table } from "dexie";
+import type {
+  SyncEntityType,
+  SyncMutationPayload,
+  SyncOperation,
+} from "@/lib/sync/types";
 
 export type NoteKind = "note" | "sketchbook";
 
@@ -19,6 +24,7 @@ export interface SketchbookSheet {
 
 export interface LocalNote {
   id: string;
+  ownerId?: string | null;
   folderId: string | null;
   parentId?: string | null;
   title: string;
@@ -32,25 +38,34 @@ export interface LocalNote {
   lastOpenedAt: string | null;
   trashedAt: string | null;
   trashedWithFolderId?: string | null;
+  serverUpdatedAt?: string | null;
   syncStatus: "synced" | "pending";
 }
 
 export interface LocalFolder {
   id: string;
+  ownerId?: string | null;
   name: string;
   isTrashed: boolean;
   createdAt: string;
   updatedAt: string;
+  serverUpdatedAt?: string | null;
   syncStatus: "synced" | "pending";
 }
 
 export interface LocalAsset {
   id: string;
+  ownerId?: string | null;
   noteId: string;
   blob: Blob;
   mime: string;
   name?: string;
+  size?: number;
+  storageKey?: string | null;
+  needsDownload?: boolean;
   createdAt: string;
+  serverUpdatedAt?: string | null;
+  syncStatus?: "synced" | "pending";
 }
 
 export type StickyColor =
@@ -63,11 +78,14 @@ export type StickyColor =
 
 export interface LocalStickyNote {
   id: string;
+  ownerId?: string | null;
   content: string;
   color: StickyColor;
   isPinned: boolean;
   createdAt: string;
   updatedAt: string;
+  serverUpdatedAt?: string | null;
+  syncStatus?: "synced" | "pending";
 }
 
 export type WorkbenchCardType =
@@ -164,12 +182,31 @@ export interface LocalWorkbench {
   updatedAt: string;
 }
 
+export interface SyncOutboxItem {
+  seq?: number;
+  entityType: SyncEntityType;
+  entityId: string;
+  operation: SyncOperation;
+  payload: SyncMutationPayload;
+  clientUpdatedAt: string;
+  createdAt: string;
+  attempts: number;
+  lastError?: string | null;
+}
+
+export interface SyncMetaEntry {
+  key: string;
+  value: string | null;
+}
+
 class SmritiDatabase extends Dexie {
   notes!: Table<LocalNote, string>;
   folders!: Table<LocalFolder, string>;
   assets!: Table<LocalAsset, string>;
   stickyNotes!: Table<LocalStickyNote, string>;
   workbenches!: Table<LocalWorkbench, string>;
+  syncOutbox!: Table<SyncOutboxItem, number>;
+  syncMeta!: Table<SyncMetaEntry, string>;
 
   constructor() {
     super("SmritiDatabase");
@@ -294,6 +331,39 @@ class SmritiDatabase extends Dexie {
         }
 
         await workbenchesTable.clear();
+      });
+
+    // Version 10: Transactional Sync Outbox, Sync Metadata, and Sync Status tracking.
+    this.version(10)
+      .stores({
+        notes:
+          "id, ownerId, folderId, parentId, kind, isPinned, isTrashed, updatedAt, lastOpenedAt, syncStatus",
+        folders: "id, ownerId, name, isTrashed, updatedAt, syncStatus",
+        assets: "id, ownerId, noteId, createdAt, syncStatus",
+        stickyNotes: "id, ownerId, isPinned, updatedAt, syncStatus",
+        workbenches: "id, updatedAt",
+        syncOutbox: "++seq, [entityType+entityId], entityType, entityId, createdAt",
+        syncMeta: "key",
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table<LocalStickyNote, string>("stickyNotes")
+          .toCollection()
+          .modify((sticky) => {
+            if (!sticky.syncStatus) sticky.syncStatus = "pending";
+            if (sticky.ownerId === undefined) sticky.ownerId = null;
+          });
+
+        await tx
+          .table<LocalAsset, string>("assets")
+          .toCollection()
+          .modify((asset) => {
+            if (!asset.syncStatus) asset.syncStatus = "pending";
+            if (asset.ownerId === undefined) asset.ownerId = null;
+            if (asset.size === undefined && asset.blob) {
+              asset.size = asset.blob.size;
+            }
+          });
       });
   }
 }
