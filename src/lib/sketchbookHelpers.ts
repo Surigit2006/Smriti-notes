@@ -48,8 +48,9 @@ export function createDefaultSketchbookData(
   return {
     version: 1,
     mode: "notebook",
-    layoutMode: "vertical",
-    sheets: [createSketchbookSheet(template)],
+    layoutMode: "infinite",
+    canvasTemplate: template,
+    sheets: [],
     strokes: [],
     cards: [],
     edges: [],
@@ -76,15 +77,19 @@ export function parseSketchbookData(
         : mode === "workbench"
           ? "infinite"
           : "vertical";
-    const sheets = Array.isArray(parsed.sheets)
-      ? parsed.sheets
-      : mode === "notebook"
-        ? [createSketchbookSheet("blank")]
-        : [];
+    const sheets = Array.isArray(parsed.sheets) ? parsed.sheets : [];
+    const canvasTemplate: SketchbookPaperTemplate =
+      parsed.canvasTemplate === "blank" ||
+      parsed.canvasTemplate === "ruled" ||
+      parsed.canvasTemplate === "grid" ||
+      parsed.canvasTemplate === "dotted"
+        ? parsed.canvasTemplate
+        : sheets[0]?.template ?? "grid";
     return {
       version: 1,
       mode,
       layoutMode,
+      canvasTemplate,
       sheets,
       strokes: Array.isArray(parsed.strokes) ? parsed.strokes : [],
       cards: Array.isArray(parsed.cards) ? parsed.cards : [],
@@ -138,11 +143,7 @@ export function getSketchbookSummary(note: LocalNote): string {
     const cardCount = data.cards.length;
     return `Workbench · ${cardCount} ${cardCount === 1 ? "item" : "items"} · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
   }
-  const sheetCount = data.sheets.length;
-  if (data.layoutMode === "infinite") {
-    return `Sketchbook · Infinite · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
-  }
-  return `Sketchbook · ${sheetCount} ${sheetCount === 1 ? "sheet" : "sheets"} · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
+  return `Sketchbook · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
 }
 
 export function getSketchbookSearchText(note: LocalNote): string {

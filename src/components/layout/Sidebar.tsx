@@ -10,16 +10,19 @@ import {
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
+  ChevronDown,
   ChevronRight,
   Cloud,
   CloudOff,
   FileText,
   Folder,
   FolderOpen,
+  Globe,
   Home,
   LayoutGrid,
   Library,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   MoreHorizontal,
@@ -31,13 +34,17 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Trash2,
+  Users,
 } from "lucide-react";
 
 import type { LocalFolder, LocalNote } from "@/database/dexie";
+import { isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 import NoteList, { NOTE_DRAG_TYPE } from "@/components/notes/NoteList";
 import ThemePicker from "@/components/theme/ThemePicker";
 import { useSyncStatus } from "@/components/SyncProvider";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 
 interface SidebarProps {
   notes?: LocalNote[];
@@ -46,8 +53,8 @@ interface SidebarProps {
   activeView: "home" | "notes" | "library" | "workbench" | "trash";
 
   onSelectNote: (note: LocalNote) => void;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLButtonElement>,
+  onOpenNoteMenu: (
+    event: React.MouseEvent<HTMLElement>,
     note: LocalNote,
   ) => void;
 
@@ -117,7 +124,7 @@ export default function Sidebar({
   selectedNoteId,
   activeView,
   onSelectNote,
-  onContextMenu,
+  onOpenNoteMenu,
   onShowHome,
   onShowNotes,
   onShowLibrary,
@@ -134,6 +141,8 @@ export default function Sidebar({
   onCreateSubpage,
 }: SidebarProps) {
   const router = useRouter();
+  const showItemCounts =
+    useOptionalSmritiSettings()?.settings.showItemCounts ?? false;
   const {
     user: syncUser,
     state: syncState,
@@ -162,6 +171,33 @@ export default function Sidebar({
   const pendingCreatedName = useRef<string | null>(null);
 
   const [menu, setMenu] = useState<MenuState>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [accountMenuPos, setAccountMenuPos] = useState({ left: 8, bottom: 56 });
+  const accountBtnRef = useRef<HTMLButtonElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        accountMenuRef.current?.contains(target) ||
+        accountBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setAccountMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAccountMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   /* ------------------------------ Derived data ------------------------------ */
 
@@ -169,8 +205,28 @@ export default function Sidebar({
   const safeTrashedNotes = Array.isArray(trashedNotes) ? trashedNotes : [];
   const safeFolders = Array.isArray(folders) ? folders : [];
 
+  const sharedNotes = safeNotes.filter(
+    (note) =>
+      !note.isTrashed &&
+      Boolean(note.sharedRole) &&
+      note.sharedRole !== "OWNER" &&
+      (!note.parentId ||
+        !safeNotes.some(
+          (p) =>
+            p.id === note.parentId &&
+            Boolean(p.sharedRole) &&
+            p.sharedRole !== "OWNER",
+        )),
+  );
+  const sharedNoteIds = new Set(sharedNotes.map((n) => n.id));
+
   const activeNotes = safeNotes.filter(
-    (note) => !note.isTrashed,
+    (note) => !note.isTrashed && !isWorkbenchSketchbook(note),
+  );
+
+  // Collections act strictly as folders holding top-level pages (subpages live under their parent page).
+  const rootNotes = activeNotes.filter(
+    (note) => !note.parentId && !sharedNoteIds.has(note.id),
   );
 
   const collections = safeFolders
@@ -180,7 +236,7 @@ export default function Sidebar({
   const collectionIds = new Set(collections.map((folder) => folder.id));
 
   const notesByFolder = new Map<string, LocalNote[]>();
-  for (const note of activeNotes) {
+  for (const note of rootNotes) {
     if (note.folderId && collectionIds.has(note.folderId)) {
       const list = notesByFolder.get(note.folderId) ?? [];
       list.push(note);
@@ -188,7 +244,7 @@ export default function Sidebar({
     }
   }
 
-  const looseNotes = activeNotes.filter(
+  const looseNotes = rootNotes.filter(
     (note) => !note.folderId || !collectionIds.has(note.folderId),
   );
 
@@ -196,13 +252,19 @@ export default function Sidebar({
 
   /* -------------------------------- Effects --------------------------------- */
 
-  // Keep the selected note visible: open the collection that contains it
+  // Keep the selected note visible: open the collection that contains it or its root ancestor
   const [prevSelectedNoteId, setPrevSelectedNoteId] = useState(selectedNoteId);
   if (selectedNoteId !== prevSelectedNoteId) {
     setPrevSelectedNoteId(selectedNoteId);
     if (selectedNoteId) {
-      const folderId = safeNotes.find((note) => note.id === selectedNoteId)
-        ?.folderId;
+      const noteMap = new Map(safeNotes.map((n) => [n.id, n]));
+      let cur = noteMap.get(selectedNoteId);
+      const visited = new Set<string>();
+      while (cur?.parentId && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        cur = noteMap.get(cur.parentId);
+      }
+      const folderId = cur?.folderId ?? null;
       if (folderId && !pinnedOpen.has(folderId)) {
         setPinnedOpen((prev) => new Set(prev).add(folderId));
       }
@@ -418,6 +480,11 @@ export default function Sidebar({
     event.stopPropagation();
     event.preventDefault();
 
+    if (event.type === "contextmenu") {
+      setMenu({ folder, x: event.clientX, y: event.clientY });
+      return;
+    }
+
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ folder, x: rect.left, y: rect.bottom + 4 });
   }
@@ -498,10 +565,7 @@ export default function Sidebar({
         ) : (
           <div
             className="group relative"
-            onContextMenu={(event) => {
-              event.preventDefault();
-              setMenu({ folder, x: event.clientX, y: event.clientY });
-            }}
+            onContextMenu={(event) => openMenuFromButton(event, folder)}
           >
             <button
               type="button"
@@ -527,15 +591,26 @@ export default function Sidebar({
               <span className="min-w-0 flex-1 truncate text-left">
                 {folder.name}
               </span>
-              <span
-                className={`text-[11px] tabular-nums opacity-70 transition-opacity ${
-                  menuOpen
-                    ? "opacity-0"
-                    : "group-hover:opacity-0 [@media(hover:none)]:opacity-0"
-                }`}
-              >
-                {folderNotes.length}
-              </span>
+              {folder.isPublic ? (
+                <span title="Public collection" className="shrink-0 text-emerald-500">
+                  <Globe size={11} />
+                </span>
+              ) : folder.isPrivate === false ? (
+                <span title="Shared collection" className="shrink-0 text-[var(--accent)]">
+                  <Users size={11} />
+                </span>
+              ) : null}
+              {showItemCounts && (
+                <span
+                  className={`text-[11px] tabular-nums opacity-70 transition-opacity ${
+                    menuOpen
+                      ? "opacity-0"
+                      : "group-hover:opacity-0 [@media(hover:none)]:opacity-0"
+                  }`}
+                >
+                  {folderNotes.length}
+                </span>
+              )}
             </button>
 
             <div
@@ -587,11 +662,11 @@ export default function Sidebar({
                 allNotes={activeNotes}
                 selectedNoteId={activeView === "notes" ? selectedNoteId : null}
                 onSelectNote={onSelectNote}
-                onContextMenu={onContextMenu}
+                onOpenNoteMenu={onOpenNoteMenu}
                 onCreateSubpage={onCreateSubpage}
                 onMoveNoteToFolder={onMoveNoteToFolder}
                 className="space-y-0.5"
-                emptyMessage="Drag notes here"
+                emptyMessage="Drop pages here"
               />
             </div>
           </div>
@@ -604,7 +679,7 @@ export default function Sidebar({
 
   if (collapsed) {
     return (
-      <aside className="flex h-dvh w-16 shrink-0 flex-col items-center border-r border-[var(--border)] bg-[var(--sidebar-background)] py-4">
+      <aside className="flex h-dvh w-[var(--sidebar-rail-width)] shrink-0 flex-col items-center border-r border-[var(--border)] bg-[var(--sidebar-background)] py-3">
         <button
           type="button"
           onClick={() => setCollapsed(false)}
@@ -759,9 +834,9 @@ export default function Sidebar({
   /* --------------------------------- Expanded -------------------------------- */
 
   return (
-    <aside className="flex h-dvh w-[280px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar-background)] text-[var(--foreground)] transition-[width] duration-200">
+    <aside className="flex h-dvh w-[var(--sidebar-width)] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar-background)] text-[var(--foreground)] transition-[width] duration-200">
       {/* Brand */}
-      <div className="flex shrink-0 items-center justify-between px-4 pb-3 pt-4">
+      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between border-b border-[var(--border)]/60 px-3.5">
         <button
           type="button"
           onClick={onShowHome ?? showAllNotes}
@@ -870,16 +945,18 @@ export default function Sidebar({
                 >
                   <Pin size={12} />
                   <span>Pinned</span>
-                  <span className="ml-auto font-normal">
-                    {pinnedNotes.length}
-                  </span>
+                  {showItemCounts && (
+                    <span className="ml-auto font-normal">
+                      {pinnedNotes.length}
+                    </span>
+                  )}
                 </div>
 
                 <NoteList
                   notes={pinnedNotes}
                   selectedNoteId={activeView === "notes" ? selectedNoteId : null}
                   onSelectNote={onSelectNote}
-                  onContextMenu={onContextMenu}
+                  onOpenNoteMenu={onOpenNoteMenu}
                   onMoveNoteToFolder={onMoveNoteToFolder}
                   flat
                   className="space-y-0.5"
@@ -929,7 +1006,7 @@ export default function Sidebar({
                       className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3 py-2.5 text-left text-xs text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
                     >
                       <Plus size={13} />
-                      Group notes into a collection
+                      New collection
                     </button>
                   )}
                 </div>
@@ -965,7 +1042,9 @@ export default function Sidebar({
               >
                 <FileText size={12} />
                 <span>Notes</span>
-                <span className="ml-auto font-normal">{looseNotes.length}</span>
+                {showItemCounts && (
+                  <span className="ml-auto font-normal">{looseNotes.length}</span>
+                )}
               </div>
 
               <NoteList
@@ -973,107 +1052,283 @@ export default function Sidebar({
                 allNotes={activeNotes}
                 selectedNoteId={activeView === "notes" ? selectedNoteId : null}
                 onSelectNote={onSelectNote}
-                onContextMenu={onContextMenu}
+                onOpenNoteMenu={onOpenNoteMenu}
                 onCreateSubpage={onCreateSubpage}
                 onMoveNoteToFolder={onMoveNoteToFolder}
                 className="space-y-0.5"
                 emptyMessage={
                   collections.length > 0 && activeNotes.length > 0
-                    ? "Every note is in a collection."
-                    : "No notes yet."
+                    ? "All pages are in collections."
+                    : "No pages yet."
                 }
               />
             </section>
+
+            {/* ------------------------------ Shared with me ---------------------------- */}
+            {sharedNotes.length > 0 && (
+              <section data-testid="sidebar-shared-section" className="pt-1">
+                <div
+                  className={`flex items-center gap-1.5 px-2.5 pb-1.5 pt-1 ${sectionLabel}`}
+                >
+                  <Users size={12} />
+                  <span>Shared with me</span>
+                  {showItemCounts && (
+                    <span className="ml-auto font-normal">
+                      {sharedNotes.length}
+                    </span>
+                  )}
+                </div>
+
+                <NoteList
+                  notes={sharedNotes}
+                  allNotes={safeNotes.filter((n) => !n.isTrashed)}
+                  selectedNoteId={
+                    activeView === "notes" || activeView === "workbench"
+                      ? selectedNoteId
+                      : null
+                  }
+                  onSelectNote={onSelectNote}
+                  onOpenNoteMenu={onOpenNoteMenu}
+                  onCreateSubpage={onCreateSubpage}
+                  className="space-y-0.5"
+                  emptyMessage="No shared documents."
+                />
+              </section>
+            )}
           </>
       </div>
 
-      {/* Bottom navigation */}
-      <div className="shrink-0 space-y-0.5 border-t border-[var(--border)] p-2">
-        <button
-          type="button"
-          onClick={onShowTrash}
-          className={`${navButton} ${
-            activeView === "trash" ? activeStyle : inactiveStyle
-          }`}
-        >
-          <Trash2 size={15} className="ml-1 shrink-0" />
-          <span>Trash</span>
-          {safeTrashedNotes.length > 0 && (
-            <span className="ml-auto rounded-full bg-[var(--hover)] px-2 py-0.5 text-[10px] tabular-nums">
-              {safeTrashedNotes.length}
+      {/* Bottom Notion-style footer bar: [Account + Status Icon v] [Settings] [Trash] */}
+      <div className="shrink-0 border-t border-[var(--border)] p-2">
+        <div className="flex items-center gap-1">
+          <button
+            ref={accountBtnRef}
+            type="button"
+            data-testid="sidebar-account-pill"
+            onClick={() => {
+              const rect = accountBtnRef.current?.getBoundingClientRect();
+              if (rect && typeof window !== "undefined") {
+                setAccountMenuPos({
+                  left: Math.max(8, Math.min(rect.left, window.innerWidth - 256)),
+                  bottom: Math.max(8, window.innerHeight - rect.top + 6),
+                });
+              }
+              setAccountMenuOpen((prev) => !prev);
+            }}
+            title={
+              syncState === "offline"
+                ? "Offline"
+                : syncUser
+                  ? `${syncUser.name || syncUser.email}`
+                  : "Local workspace"
+            }
+            aria-label="Account and sync menu"
+            aria-expanded={accountMenuOpen}
+            className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+              accountMenuOpen
+                ? "bg-[var(--active)] text-[var(--foreground)]"
+                : "text-[var(--foreground)] hover:bg-[var(--hover)]"
+            }`}
+          >
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--surface-subtle)] text-[10.5px] font-semibold text-[var(--foreground)] ring-1 ring-[var(--border)]">
+              {(syncUser?.name || syncUser?.email || "S")
+                .charAt(0)
+                .toUpperCase()}
             </span>
-          )}
-        </button>
 
-        <div className="flex items-center gap-1 pt-1">
-          {syncUser ? (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
-              <button
-                type="button"
-                onClick={() => void triggerSync()}
-                title={
-                  syncState === "error"
-                    ? "Sync failed — click to retry"
-                    : "Click to sync now"
-                }
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                {syncState === "syncing" ? (
-                  <Loader2 size={14} className="shrink-0 animate-spin text-[var(--muted)]" />
-                ) : syncState === "offline" ? (
-                  <CloudOff size={14} className="shrink-0 text-amber-500" />
-                ) : syncState === "error" ? (
-                  <RefreshCw size={14} className="shrink-0 text-red-500" />
-                ) : (
-                  <Cloud size={14} className="shrink-0 text-emerald-500" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[12px] font-medium leading-tight">
-                    {syncUser.name || syncUser.email}
-                  </p>
-                  <p className="truncate text-[10px] text-[var(--muted)]">
-                    {syncState === "syncing"
-                      ? "Syncing…"
-                      : syncState === "offline"
-                        ? `Offline${pendingCount > 0 ? ` · ${pendingCount} pending` : ""}`
-                        : syncState === "error"
-                          ? "Sync error · retry"
-                          : pendingCount > 0
-                            ? `${pendingCount} pending`
-                            : "Cloud synced"}
-                  </p>
-                </div>
-              </button>
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+              {syncUser ? syncUser.name || syncUser.email : "Local workspace"}
+            </span>
 
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                title="Sign out"
-                aria-label="Sign out"
-                className={miniButton}
-              >
-                <LogOut size={13} />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => router.push("/login")}
-              className={`${navButton} min-w-0 flex-1 ${inactiveStyle}`}
-            >
-              <LogIn size={15} className="ml-1 shrink-0" />
-              <span>Sign in to sync</span>
-            </button>
-          )}
+            {syncState === "syncing" ? (
+              <Loader2
+                size={14}
+                aria-label="Syncing"
+                className="shrink-0 animate-spin text-[var(--muted)]"
+              />
+            ) : syncState === "offline" ? (
+              <CloudOff
+                size={14}
+                aria-label="Offline"
+                className="shrink-0 text-[var(--muted)]"
+              />
+            ) : syncState === "error" ? (
+              <RefreshCw
+                size={14}
+                aria-label="Sync error"
+                className="shrink-0 text-[var(--danger)]"
+              />
+            ) : syncUser ? (
+              <Cloud
+                size={14}
+                aria-label="Online"
+                className="shrink-0 text-[var(--muted)]"
+              />
+            ) : null}
+
+            <ChevronDown size={12} className="shrink-0 text-[var(--muted)]" />
+          </button>
 
           <ThemePicker />
+
+          <button
+            type="button"
+            onClick={onShowTrash}
+            title="Trash"
+            aria-label="Trash"
+            data-testid="sidebar-trash-button"
+            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors md:h-9 md:w-9 ${
+              activeView === "trash"
+                ? "bg-[var(--active)] text-[var(--foreground)]"
+                : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            <Trash2 size={17} />
+            {showItemCounts && safeTrashedNotes.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-[var(--accent)] px-1 text-[9px] font-semibold leading-tight text-white tabular-nums">
+                {safeTrashedNotes.length}
+              </span>
+            )}
+          </button>
         </div>
       </div>
+
+      {accountMenuOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={accountMenuRef}
+            role="menu"
+            aria-label="Account menu"
+            data-testid="sidebar-account-menu"
+            style={{
+              position: "fixed",
+              left: accountMenuPos.left,
+              bottom: accountMenuPos.bottom,
+              width: 244,
+              zIndex: 10020,
+            }}
+            className="ds-popover ds-popover-enter p-1.5 text-[var(--foreground)]"
+          >
+            <div className="flex items-center gap-2.5 px-2.5 py-2">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-xs font-semibold ring-1 ring-[var(--border)]">
+                {(syncUser?.name || syncUser?.email || "S")
+                  .charAt(0)
+                  .toUpperCase()}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold">
+                  {syncUser ? syncUser.name || "Account" : "Local workspace"}
+                </div>
+                {syncUser?.email && (
+                  <div className="truncate text-[11px] text-[var(--muted)]">
+                    {syncUser.email}
+                  </div>
+                )}
+              </div>
+              {syncState === "offline" && (
+                <CloudOff
+                  size={14}
+                  aria-label="Offline"
+                  className="shrink-0 text-[var(--muted)]"
+                />
+              )}
+            </div>
+
+            <div className="my-1 h-px bg-[var(--border-subtle)]" />
+
+            {syncUser && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  void triggerSync();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--hover)]"
+              >
+                <RefreshCw size={14} className="text-[var(--muted)]" />
+                <span>
+                  {pendingCount > 0
+                    ? `Sync now (${pendingCount})`
+                    : "Sync now"}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAccountMenuOpen(false);
+                window.dispatchEvent(new CustomEvent("smriti:open-settings"));
+              }}
+              className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--hover)]"
+            >
+              <Settings size={14} className="text-[var(--muted)]" />
+              <span>Settings</span>
+            </button>
+
+            <div className="my-1 h-px bg-[var(--border-subtle)]" />
+
+            {syncUser ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  void signOut();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs text-[var(--muted-strong)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              >
+                <LogOut size={14} className="text-[var(--muted)]" />
+                <span>Log out</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  router.push("/login");
+                }}
+                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--hover)]"
+              >
+                <LogIn size={14} />
+                <span>Sign in to sync</span>
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
 
       {menu && (
         <CollectionMenu
           x={menu.x}
           y={menu.y}
+          folder={menu.folder}
+          onTogglePrivacy={async (mode) => {
+            setMenu(null);
+            await triggerSync();
+            const res = await fetch(
+              `/api/folders/${encodeURIComponent(menu.folder.id)}/sharing`,
+              {
+                method: "PATCH",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(
+                  mode === "PRIVATE"
+                    ? { isPrivate: true, isPublic: false, sharePolicy: "PRIVATE" }
+                    : mode === "PUBLIC"
+                      ? { isPrivate: false, isPublic: true, sharePolicy: "VIEW" }
+                      : { isPrivate: false, isPublic: false, sharePolicy: "EDIT" },
+                ),
+              },
+            );
+            if (res.ok) {
+              await triggerSync();
+            }
+          }}
           onRename={() => startRename(menu.folder)}
           onDelete={() => void deleteCollection(menu.folder)}
           onClose={() => setMenu(null)}
@@ -1088,12 +1343,16 @@ export default function Sidebar({
 function CollectionMenu({
   x,
   y,
+  folder,
+  onTogglePrivacy,
   onRename,
   onDelete,
   onClose,
 }: {
   x: number;
   y: number;
+  folder: LocalFolder;
+  onTogglePrivacy: (mode: "PRIVATE" | "SHARED" | "PUBLIC") => Promise<void>;
   onRename: () => void;
   onDelete: () => void;
   onClose: () => void;
@@ -1124,6 +1383,7 @@ function CollectionMenu({
 
   useEffect(() => {
     function onMouseDown(event: MouseEvent) {
+      if (event.button === 2 || (event.buttons & 2) !== 0) return;
       if (ref.current?.contains(event.target as Node)) return;
       onClose();
     }
@@ -1149,6 +1409,7 @@ function CollectionMenu({
     <div
       ref={ref}
       role="menu"
+      onContextMenu={(e) => e.preventDefault()}
       style={{
         position: "fixed",
         left: position.left,
@@ -1156,7 +1417,6 @@ function CollectionMenu({
         zIndex: 9999,
       }}
       className="w-48 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--foreground)] shadow-2xl"
-      onContextMenu={(event) => event.preventDefault()}
     >
       <button
         type="button"
@@ -1167,6 +1427,39 @@ function CollectionMenu({
         <Pencil size={15} className="text-[var(--muted)]" />
         Rename
       </button>
+
+      {folder.isPrivate !== false ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void onTogglePrivacy("SHARED")}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-[var(--hover)]"
+          >
+            <Users size={15} className="text-[var(--accent)]" />
+            Make Shared folder
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void onTogglePrivacy("PUBLIC")}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-[var(--hover)]"
+          >
+            <Globe size={15} className="text-emerald-500" />
+            Make Public folder
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => void onTogglePrivacy("PRIVATE")}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-[var(--hover)]"
+        >
+          <Lock size={15} className="text-[var(--muted)]" />
+          Make Private folder
+        </button>
+      )}
 
       <div className="my-1 border-t border-[var(--border)]" />
 

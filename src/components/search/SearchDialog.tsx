@@ -550,12 +550,12 @@ function SearchDialogInner({
       role="dialog"
       aria-modal="true"
       aria-label="Search everything"
-      className="fixed inset-0 z-[10000] flex items-start justify-center bg-black/50 p-4 pt-[10vh] backdrop-blur-[2px]"
+      className="ds-scrim-enter fixed inset-0 z-[10000] flex items-start justify-center bg-[var(--scrim)] p-4 pt-[10vh] backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[75vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] shadow-2xl">
+      <div className="ds-modal ds-modal-enter flex max-h-[75vh] w-full max-w-2xl flex-col overflow-hidden">
         {/* Search Input Header */}
         <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-[var(--muted)]" />
@@ -589,14 +589,14 @@ function SearchDialogInner({
             type="button"
             onClick={onClose}
             aria-label="Close search dialog"
-            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-medium text-[var(--muted)] hover:text-[var(--foreground)]"
+            className="ds-kbd hover:text-[var(--foreground)]"
           >
             Esc
           </button>
         </div>
 
         {/* Category Filters */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] bg-[var(--background)]/40 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-4 py-2">
           {CATEGORIES.map((cat) => {
             const active = category === cat.id;
             return (
@@ -640,7 +640,7 @@ function SearchDialogInner({
                 return (
                   <React.Fragment key={item.id}>
                     {showGroupHeader && (
-                      <div className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--muted)]">
+                      <div className="ds-eyebrow px-3 pb-1 pt-2">
                         {item.group}
                       </div>
                     )}

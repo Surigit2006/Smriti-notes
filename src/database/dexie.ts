@@ -30,6 +30,13 @@ export interface LocalNote {
   title: string;
   content: string;
   kind?: NoteKind;
+  icon?: string | null;
+  cover?: string | null;
+  sharedRole?: "OWNER" | "CO_OWNER" | "EDITOR" | "COMMENTER" | "VIEWER" | null;
+  ownerName?: string | null;
+  isLocked?: boolean;
+  isPublic?: boolean;
+  isSharedOrPublic?: boolean;
   sketchbookData?: string;
   isPinned: boolean;
   isTrashed: boolean;
@@ -47,6 +54,10 @@ export interface LocalFolder {
   ownerId?: string | null;
   name: string;
   isTrashed: boolean;
+  isPrivate?: boolean;
+  sharePolicy?: "PRIVATE" | "VIEW" | "COMMENT" | "EDIT";
+  isPublic?: boolean;
+  sharedRole?: "OWNER" | "CO_OWNER" | "EDITOR" | "COMMENTER" | "VIEWER" | null;
   createdAt: string;
   updatedAt: string;
   serverUpdatedAt?: string | null;
@@ -164,6 +175,7 @@ export interface SketchbookData {
   version: 1;
   mode: SketchbookMode;
   layoutMode: SketchbookLayoutMode;
+  canvasTemplate?: SketchbookPaperTemplate;
   sheets: SketchbookSheet[];
   strokes: WorkbenchStroke[];
   cards: WorkbenchCard[];
@@ -194,6 +206,36 @@ export interface SyncOutboxItem {
   lastError?: string | null;
 }
 
+export interface LocalCollabDoc {
+  noteId: string;
+  yjsStateBase64: string;
+  updatedAt: string;
+}
+
+export interface LocalCollabMessage {
+  id: string;
+  noteId: string;
+  threadRootId: string | null;
+  authorId: string;
+  authorName: string;
+  authorEmail?: string | null;
+  body: string;
+  anchorType: "PAGE" | "BLOCK" | "TEXT_RANGE" | "CANVAS_CARD" | "CANVAS_POINT";
+  anchorData?: Record<string, unknown> | null;
+  mentions: string[];
+  status: "OPEN" | "RESOLVED";
+  resolvedById?: string | null;
+  resolvedAt?: string | null;
+  seq: number;
+  clientMutationId: string;
+  version: number;
+  editedAt?: string | null;
+  deletedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  syncState: "synced" | "pending" | "error";
+}
+
 export interface SyncMetaEntry {
   key: string;
   value: string | null;
@@ -207,6 +249,8 @@ class SmritiDatabase extends Dexie {
   workbenches!: Table<LocalWorkbench, string>;
   syncOutbox!: Table<SyncOutboxItem, number>;
   syncMeta!: Table<SyncMetaEntry, string>;
+  collabDocs!: Table<LocalCollabDoc, string>;
+  collabMessages!: Table<LocalCollabMessage, string>;
 
   constructor() {
     super("SmritiDatabase");
@@ -365,6 +409,20 @@ class SmritiDatabase extends Dexie {
             }
           });
       });
+
+    // Version 11: Local CRDT binary snapshot cache and offline collaborator chat queue.
+    this.version(11).stores({
+      notes:
+        "id, ownerId, folderId, parentId, kind, isPinned, isTrashed, updatedAt, lastOpenedAt, syncStatus",
+      folders: "id, ownerId, name, isTrashed, updatedAt, syncStatus",
+      assets: "id, ownerId, noteId, createdAt, syncStatus",
+      stickyNotes: "id, ownerId, isPinned, updatedAt, syncStatus",
+      workbenches: "id, updatedAt",
+      syncOutbox: "++seq, [entityType+entityId], entityType, entityId, createdAt",
+      syncMeta: "key",
+      collabDocs: "noteId, updatedAt",
+      collabMessages: "id, noteId, seq, clientMutationId, syncState",
+    });
   }
 }
 

@@ -6,17 +6,29 @@ export interface SyncFolderPayload {
   id: string;
   name: string;
   isTrashed: boolean;
+  isPrivate?: boolean;
+  sharePolicy?: "PRIVATE" | "VIEW" | "COMMENT" | "EDIT";
+  isPublic?: boolean;
+  sharedRole?: "OWNER" | "CO_OWNER" | "EDITOR" | "COMMENTER" | "VIEWER" | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SyncNotePayload {
   id: string;
+  ownerId?: string;
+  ownerName?: string | null;
+  sharedRole?: "OWNER" | "CO_OWNER" | "EDITOR" | "COMMENTER" | "VIEWER" | null;
+  isLocked?: boolean;
+  isPublic?: boolean;
+  isSharedOrPublic?: boolean;
   folderId: string | null;
   parentId: string | null;
   title: string;
   content: string;
   kind: "note" | "sketchbook";
+  icon?: string | null;
+  cover?: string | null;
   sketchbookData: string | null;
   isPinned: boolean;
   isTrashed: boolean;
@@ -64,6 +76,7 @@ export interface SyncMutationInput {
 
 export interface SyncPushRequest {
   mutations: SyncMutationInput[];
+  shareToken?: string;
 }
 
 export interface SyncPushResponse {

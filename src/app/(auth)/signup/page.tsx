@@ -3,7 +3,18 @@ import { getEnabledOAuthProviders } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-export default function SignupPage() {
+export default async function SignupPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ redirect?: string }>;
+}) {
+  const params = await searchParams;
   const enabledOAuth = getEnabledOAuthProviders();
-  return <AuthForm mode="signup" enabledOAuth={enabledOAuth} />;
+  return (
+    <AuthForm
+      mode="signup"
+      enabledOAuth={enabledOAuth}
+      redirectTo={params?.redirect}
+    />
+  );
 }

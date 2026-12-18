@@ -21,10 +21,17 @@ interface AuthFormProps {
     google: boolean;
     github: boolean;
   };
+  redirectTo?: string;
 }
 
-export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
+export default function AuthForm({
+  mode,
+  enabledOAuth,
+  redirectTo,
+}: AuthFormProps) {
   const router = useRouter();
+  const rawRedirect = redirectTo?.trim() || "/";
+  const safeRedirect = rawRedirect.startsWith("/") ? rawRedirect : "/";
   const isSignup = mode === "signup";
 
   const [name, setName] = useState("");
@@ -61,7 +68,7 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
           email: trimmedEmail,
           password,
           name: trimmedName,
-          callbackURL: "/",
+          callbackURL: safeRedirect,
         });
         if (result.error) {
           setError(result.error.message || "Could not create account.");
@@ -71,7 +78,7 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
         const result = await signIn.email({
           email: trimmedEmail,
           password,
-          callbackURL: "/",
+          callbackURL: safeRedirect,
         });
         if (result.error) {
           setError(result.error.message || "Invalid email or password.");
@@ -79,7 +86,7 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
         }
       }
 
-      router.push("/");
+      router.push(safeRedirect);
       router.refresh();
     } catch (err) {
       setError(
@@ -98,7 +105,7 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
     try {
       const result = await signIn.social({
         provider,
-        callbackURL: "/",
+        callbackURL: safeRedirect,
       });
       if (result.error) {
         setError(result.error.message || `Could not continue with ${provider}.`);
@@ -148,7 +155,7 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
               IndexedDB + Neon Postgres Sync
             </div>
 
-            <h1 className="text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
+            <h1 className="ds-display text-4xl sm:text-5xl">
               {isSignup ? "Create your Smriti account." : "Welcome back."}
             </h1>
 
@@ -182,9 +189,9 @@ export default function AuthForm({ mode, enabledOAuth }: AuthFormProps) {
             </ul>
           </div>
 
-          <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-xl sm:p-7">
+          <div className="ds-modal p-6 sm:p-7">
             <div className="mb-6">
-              <h2 className="text-xl font-semibold">
+              <h2 className="ds-display text-xl">
                 {isSignup ? "Sign up" : "Sign in"}
               </h2>
               <p className="mt-1 text-xs text-[var(--muted)]">

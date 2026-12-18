@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
 import { getPrisma } from "@/lib/db/prisma";
+import {
+  canManageSharing,
+  canModifyContent,
+  resolveEffectiveRole,
+} from "@/lib/collab/permissions";
 import { deleteR2Object, isR2Configured } from "@/lib/storage/r2";
 import type {
   SyncAssetPayload,
@@ -63,6 +68,11 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
+
+  const shareToken =
+    body.shareToken?.trim() ||
+    request.headers.get("x-share-token")?.trim() ||
+    null;
 
   const prisma = getPrisma();
   const appliedIds: SyncPushResponse["appliedIds"] = [];
@@ -271,15 +281,38 @@ export async function POST(request: Request) {
 
         if (entityType === "note") {
           const existing = noteMap.get(entityId);
+          let hasEditAccess = !existing || existing.userId === user.id;
+          let isOwner = !existing || existing.userId === user.id;
+
           if (existing && existing.userId !== user.id) {
+            const access = await resolveEffectiveRole(
+              tx,
+              entityId,
+              user.id,
+              shareToken,
+            );
+            hasEditAccess = canModifyContent(access);
+            isOwner = canManageSharing(access.role);
+          }
+
+          if (!hasEditAccess) {
             rejected.push({ seq, entityType, entityId, reason: "forbidden" });
             continue;
           }
 
           if (operation === "delete") {
             if (existing) {
+              if (!isOwner) {
+                rejected.push({
+                  seq,
+                  entityType,
+                  entityId,
+                  reason: "forbidden",
+                });
+                continue;
+              }
               const linkedAssets = await tx.asset.findMany({
-                where: { noteId: entityId, userId: user.id, deletedAt: null },
+                where: { noteId: entityId, deletedAt: null },
                 select: { id: true, storageKey: true },
               });
               for (const asset of linkedAssets) {
@@ -289,7 +322,7 @@ export async function POST(request: Request) {
               }
               if (linkedAssets.length > 0) {
                 await tx.asset.updateMany({
-                  where: { noteId: entityId, userId: user.id },
+                  where: { noteId: entityId },
                   data: { deletedAt: now, data: null },
                 });
               }
@@ -362,6 +395,8 @@ export async function POST(request: Request) {
               title: note.title ?? "",
               content: note.content ?? "",
               kind: note.kind === "sketchbook" ? "sketchbook" : "note",
+              icon: note.icon ?? null,
+              cover: note.cover ?? null,
               sketchbookData: note.sketchbookData ?? null,
               isPinned: Boolean(note.isPinned),
               isTrashed: Boolean(note.isTrashed),
@@ -370,13 +405,18 @@ export async function POST(request: Request) {
               lastOpenedAt: parseOptionalIsoDate(note.lastOpenedAt),
               trashedAt: parseOptionalIsoDate(note.trashedAt),
               trashedWithFolderId: note.trashedWithFolderId ?? null,
+              lastEditedById: user.id,
             },
             update: {
-              folderId: resolvedFolderId,
+              ...(existing && existing.userId === user.id
+                ? { folderId: resolvedFolderId }
+                : {}),
               parentId: note.parentId ?? null,
               title: note.title ?? "",
               content: note.content ?? "",
               kind: note.kind === "sketchbook" ? "sketchbook" : "note",
+              ...(note.icon !== undefined ? { icon: note.icon } : {}),
+              ...(note.cover !== undefined ? { cover: note.cover } : {}),
               sketchbookData: note.sketchbookData ?? null,
               isPinned: Boolean(note.isPinned),
               isTrashed: Boolean(note.isTrashed),
@@ -384,6 +424,7 @@ export async function POST(request: Request) {
               lastOpenedAt: parseOptionalIsoDate(note.lastOpenedAt),
               trashedAt: parseOptionalIsoDate(note.trashedAt),
               trashedWithFolderId: note.trashedWithFolderId ?? null,
+              lastEditedById: user.id,
               deletedAt: null,
             },
           });
@@ -552,11 +593,20 @@ export async function POST(request: Request) {
           }
 
           const parentNote = noteMap.get(asset.noteId);
-          if (
-            !parentNote ||
-            parentNote.userId !== user.id ||
-            parentNote.deletedAt !== null
-          ) {
+          let canAttachToParent =
+            Boolean(parentNote) &&
+            parentNote?.deletedAt === null &&
+            parentNote?.userId === user.id;
+          if (!canAttachToParent && parentNote && parentNote.deletedAt === null) {
+            const access = await resolveEffectiveRole(
+              tx,
+              asset.noteId,
+              user.id,
+              shareToken,
+            );
+            canAttachToParent = canModifyContent(access);
+          }
+          if (!canAttachToParent) {
             rejected.push({
               seq,
               entityType,

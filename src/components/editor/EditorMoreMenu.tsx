@@ -833,6 +833,7 @@ export default function EditorMoreMenu({
         title="More formatting options"
         aria-label="More formatting options"
         aria-expanded={open}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={toggleMenu}
         className={`
           flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-2.5

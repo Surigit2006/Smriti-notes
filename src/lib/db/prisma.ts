@@ -69,7 +69,15 @@ export function getPrisma(): PrismaClient {
   }
 
   const g = globalThis as GlobalWithPrisma;
-  if (!g.__smritiPrisma || g.__smritiPrismaUrl !== connectionString) {
+  const hasCollabDelegates = Boolean(
+    (g.__smritiPrisma as unknown as Record<string, unknown> | undefined)
+      ?.shareInvite,
+  );
+  if (
+    !g.__smritiPrisma ||
+    g.__smritiPrismaUrl !== connectionString ||
+    !hasCollabDelegates
+  ) {
     g.__smritiPrisma = createPrismaClient(connectionString);
     g.__smritiPrismaUrl = connectionString;
   }

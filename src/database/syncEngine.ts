@@ -171,10 +171,35 @@ async function sendPushBatch(
 ): Promise<void> {
   if (mutationsToSend.length === 0) return;
 
+  let shareToken: string | undefined;
+  if (typeof window !== "undefined") {
+    for (const m of mutationsToSend) {
+      if (m.entityType === "note") {
+        try {
+          const tok = window.localStorage.getItem(
+            `smriti-received-share-token:${m.entityId}`,
+          );
+          if (tok) {
+            shareToken = tok;
+            break;
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+  }
+
   const res = await fetch("/api/sync/push", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mutations: mutationsToSend }),
+    headers: {
+      "Content-Type": "application/json",
+      ...(shareToken ? { "x-share-token": shareToken } : {}),
+    },
+    body: JSON.stringify({
+      mutations: mutationsToSend,
+      ...(shareToken ? { shareToken } : {}),
+    }),
   });
 
   if (!res.ok) {
@@ -336,6 +361,18 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
             ownerId: userId,
             name: remoteFolder.name,
             isTrashed: remoteFolder.isTrashed,
+            ...(remoteFolder.isPrivate !== undefined
+              ? { isPrivate: remoteFolder.isPrivate }
+              : {}),
+            ...(remoteFolder.sharePolicy !== undefined
+              ? { sharePolicy: remoteFolder.sharePolicy }
+              : {}),
+            ...(remoteFolder.isPublic !== undefined
+              ? { isPublic: remoteFolder.isPublic }
+              : {}),
+            ...(remoteFolder.sharedRole !== undefined
+              ? { sharedRole: remoteFolder.sharedRole }
+              : {}),
             createdAt: remoteFolder.createdAt,
             updatedAt: remoteFolder.updatedAt,
             serverUpdatedAt: remoteFolder.serverUpdatedAt,
@@ -350,12 +387,27 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
 
           const merged: LocalNote = {
             id: remoteNote.id,
-            ownerId: userId,
+            ownerId: remoteNote.ownerId ?? userId,
+            ownerName: remoteNote.ownerName ?? null,
+            sharedRole: remoteNote.sharedRole ?? null,
+            ...(remoteNote.isLocked !== undefined
+              ? { isLocked: remoteNote.isLocked }
+              : {}),
+            ...(remoteNote.isPublic !== undefined
+              ? { isPublic: remoteNote.isPublic }
+              : {}),
+            ...(remoteNote.isSharedOrPublic !== undefined
+              ? { isSharedOrPublic: remoteNote.isSharedOrPublic }
+              : {}),
             folderId: remoteNote.folderId,
             parentId: remoteNote.parentId,
             title: remoteNote.title,
             content: remoteNote.content,
             kind: remoteNote.kind,
+            ...(remoteNote.icon !== undefined ? { icon: remoteNote.icon } : {}),
+            ...(remoteNote.cover !== undefined
+              ? { cover: remoteNote.cover }
+              : {}),
             ...(remoteNote.sketchbookData !== null
               ? { sketchbookData: remoteNote.sketchbookData }
               : {}),

@@ -13,6 +13,7 @@ import {
 
 import type { LocalNote, NoteKind } from "@/database/dexie";
 import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 
 interface SubpagesMenuButtonProps {
   parentId: string;
@@ -31,6 +32,8 @@ export function SubpagesMenuButton({
   onOpenNoteById,
   onCreateSubpage,
 }: SubpagesMenuButtonProps) {
+  const showItemCounts =
+    useOptionalSmritiSettings()?.settings.showItemCounts ?? false;
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ left: 0, top: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -96,7 +99,7 @@ export function SubpagesMenuButton({
       >
         <Layers className="h-3.5 w-3.5" />
         <span className="hidden sm:inline">Subpages</span>
-        {children.length > 0 && (
+        {showItemCounts && children.length > 0 && (
           <span className="rounded-full bg-[var(--surface)] px-1.5 py-0 text-[10px] font-semibold tabular-nums text-[var(--foreground)]">
             {children.length}
           </span>
@@ -119,7 +122,7 @@ export function SubpagesMenuButton({
             className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--foreground)] shadow-2xl"
           >
             <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-              Subpages ({children.length})
+              Subpages{showItemCounts ? ` (${children.length})` : ""}
             </div>
 
             {children.length === 0 ? (

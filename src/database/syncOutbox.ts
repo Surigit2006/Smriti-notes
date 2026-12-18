@@ -51,6 +51,8 @@ export function toSyncNotePayload(note: LocalNote): SyncNotePayload {
     title: note.title ?? "",
     content: note.content ?? "",
     kind: note.kind === "sketchbook" ? "sketchbook" : "note",
+    ...(note.icon !== undefined ? { icon: note.icon } : {}),
+    ...(note.cover !== undefined ? { cover: note.cover } : {}),
     sketchbookData: note.sketchbookData ?? null,
     isPinned: Boolean(note.isPinned),
     isTrashed: Boolean(note.isTrashed),

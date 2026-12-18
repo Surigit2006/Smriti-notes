@@ -68,8 +68,11 @@ function SketchElement({
   isInMultiSelection,
   isEraser,
   isSelectMode,
+  isTextEditable,
+  isHiddenText,
   onSelect,
   onErase,
+  onDoubleClick,
   onContextMenu,
   onStartDrag,
   onStartResize,
@@ -79,8 +82,11 @@ function SketchElement({
   isInMultiSelection: boolean;
   isEraser: boolean;
   isSelectMode: boolean;
+  isTextEditable?: boolean;
+  isHiddenText?: boolean;
   onSelect: () => void;
   onErase: () => void;
+  onDoubleClick?: () => void;
   onContextMenu: (e: React.MouseEvent<SVGGElement>) => void;
   onStartDrag: (e: React.PointerEvent<SVGGElement>) => void;
   onStartResize: (
@@ -218,9 +224,11 @@ function SketchElement({
 
   const interactiveClass = isEraser
     ? "pointer-events-auto cursor-pointer hover:opacity-30"
-    : isSelectMode
-      ? "pointer-events-auto cursor-move"
-      : "pointer-events-none";
+    : isTextEditable
+      ? "pointer-events-auto cursor-text"
+      : isSelectMode
+        ? "pointer-events-auto cursor-move"
+        : "pointer-events-none";
 
   const bounds = getStrokeBounds(stroke);
   const canResize =
@@ -243,6 +251,11 @@ function SketchElement({
       className={interactiveClass}
       onPointerDown={(e) => {
         if (e.button === 2) return;
+        if (isTextEditable) {
+          e.stopPropagation();
+          onDoubleClick?.();
+          return;
+        }
         if (isSelectMode) {
           e.stopPropagation();
           onSelect();
@@ -258,8 +271,14 @@ function SketchElement({
           onSelect();
         }
       }}
+      onDoubleClick={(e) => {
+        if (stroke.tool === "text" && onDoubleClick) {
+          e.stopPropagation();
+          onDoubleClick();
+        }
+      }}
       onContextMenu={(e) => {
-        if (isSelectMode) {
+        if (isSelectMode || isTextEditable) {
           e.preventDefault();
           e.stopPropagation();
           onSelect();
@@ -335,7 +354,7 @@ function SketchElement({
           />
         ))}
 
-      {stroke.tool === "text" && stroke.text && (
+      {stroke.tool === "text" && stroke.text && !isHiddenText && (
         <text
           x={stroke.x ?? 0}
           y={(stroke.y ?? 0) + (stroke.fontSize ?? 18)}
@@ -403,8 +422,10 @@ export interface SketchLayerProps {
   selectedStrokeIds?: Set<string>;
   lassoPath?: Point[] | null;
   tool: string;
+  editingStrokeId?: string | null;
   onSelectStroke: (id: string | null) => void;
   onEraseStroke: (id: string) => void;
+  onDoubleClickStroke?: (stroke: WorkbenchStroke) => void;
   onStartDragStroke: (
     e: React.PointerEvent<SVGGElement>,
     stroke: WorkbenchStroke,
@@ -427,14 +448,17 @@ export function SketchLayer({
   selectedStrokeIds,
   lassoPath,
   tool,
+  editingStrokeId,
   onSelectStroke,
   onEraseStroke,
+  onDoubleClickStroke,
   onStartDragStroke,
   onStartResizeStroke,
   onStrokeContextMenu,
 }: SketchLayerProps) {
   const isEraser = tool === "eraser";
   const isSelectMode = tool === "select" || tool === "lasso";
+  const isTextMode = tool === "text";
 
   // Draw highlighters beneath ink/shapes for authentic paper marker layering
   const orderedStrokes = useMemo(() => {
@@ -463,8 +487,15 @@ export function SketchLayer({
             isInMultiSelection={inMulti && multiCount > 0}
             isEraser={isEraser}
             isSelectMode={isSelectMode}
+            isTextEditable={isTextMode && stroke.tool === "text"}
+            isHiddenText={editingStrokeId === stroke.id}
             onSelect={() => onSelectStroke(stroke.id)}
             onErase={() => onEraseStroke(stroke.id)}
+            onDoubleClick={
+              stroke.tool === "text" && onDoubleClickStroke
+                ? () => onDoubleClickStroke(stroke)
+                : undefined
+            }
             onStartDrag={(e) => onStartDragStroke(e, stroke)}
             onStartResize={(e, handle) =>
               onStartResizeStroke(e, stroke, handle)

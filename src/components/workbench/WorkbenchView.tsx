@@ -26,10 +26,12 @@ import {
   Lasso,
   LayoutGrid,
   Link2,
+  MessageSquarePlus,
   Minimize2,
   Minus,
   MousePointer2,
   Pen,
+  Pencil,
   PenTool,
   Plus,
   Redo2,
@@ -62,6 +64,7 @@ import {
   saveLocalAsset,
   useLocalAssetUrl,
 } from "@/database/assets";
+import { updateLocalNoteFromRemoteCollab } from "@/database/notes";
 import {
   classifyUrl,
   extractYouTubeVideoId,
@@ -92,11 +95,27 @@ import { SketchbookPreviewSvg } from "@/components/drawing/SketchbookPreviewSvg"
 import {
   isSketchbookNote,
   parseSketchbookData,
+  serializeSketchbookData,
 } from "@/lib/sketchbookHelpers";
+import {
+  deriveTitleFromSketchbook,
+  isUntitledPlaceholder,
+} from "@/lib/noteNaming";
+import { TwoFingerTapTracker } from "@/lib/touchGestures";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 import {
   WorkbenchContextMenu,
   type WorkbenchContextMenuTarget,
 } from "./WorkbenchContextMenu";
+import { useOptionalCollab } from "@/components/collab/CollabContext";
+import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
+import { RemoteCursorsOverlay } from "@/components/collab/RemoteCursorsOverlay";
+import {
+  applySketchbookDataToYDoc,
+  extractSketchbookDataFromYDoc,
+  patchDocMetaInYDoc,
+  readDocMetaFromYDoc,
+} from "@/lib/collab/crdtSchema";
 
 interface WorkbenchViewProps {
   workbenches: LocalWorkbench[];
@@ -117,7 +136,6 @@ interface WorkbenchViewProps {
     title?: string,
     options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ) => Promise<LocalNote | null>;
-  onSwitchToNotebookMode?: (workbenchId: string) => void;
 }
 
 type ToolMode =
@@ -394,7 +412,6 @@ export default function WorkbenchView({
   onDeleteWorkbench,
   onOpenNoteById,
   onCreateSubpage,
-  onSwitchToNotebookMode,
 }: WorkbenchViewProps) {
   const [tool, setTool] = useState<ToolMode>("select");
   const [strokeColor, setStrokeColor] = useState(STROKE_COLORS[1]);
@@ -417,9 +434,10 @@ export default function WorkbenchView({
     activeWorkbench?.viewport ?? { x: 0, y: 0, zoom: 1 },
   );
   const [boardTitle, setBoardTitle] = useState(
-    activeWorkbench?.title ?? "Untitled Workbench",
+    activeWorkbench?.title ?? "",
   );
   const [prevBoardId, setPrevBoardId] = useState(activeWorkbench?.id);
+  const boardTitleInputRef = useRef<HTMLInputElement>(null);
 
   if (activeWorkbench?.id !== prevBoardId) {
     setPrevBoardId(activeWorkbench?.id);
@@ -428,7 +446,7 @@ export default function WorkbenchView({
     setStrokes(activeWorkbench?.strokes ?? []);
     setRedoStrokes([]);
     setViewport(activeWorkbench?.viewport ?? { x: 0, y: 0, zoom: 1 });
-    setBoardTitle(activeWorkbench?.title ?? "Untitled Workbench");
+    setBoardTitle(activeWorkbench?.title ?? "");
   }
 
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
@@ -445,8 +463,24 @@ export default function WorkbenchView({
   const [activeStroke, setActiveStroke] = useState<WorkbenchStroke | null>(
     null,
   );
+  const settingsCtx = useOptionalSmritiSettings();
+  const collab = useOptionalCollab();
+  const collabClient = collab?.client ?? null;
+  const canEditDoc = collab?.canEditDoc ?? true;
+  const canCommentDoc = collab?.canCommentDoc ?? false;
+  const workbenchGridDefault = settingsCtx?.settings.workbenchShowGrid ?? true;
+  const touchTwoFingerContextMenu =
+    settingsCtx?.settings.touchTwoFingerContextMenu ?? true;
+
   const [isDragOver, setIsDragOver] = useState(false);
-  const [showGrid, setShowGrid] = useState(true);
+  const [showGrid, setShowGrid] = useState(workbenchGridDefault);
+  const prevWorkbenchGridDefaultRef = useRef(workbenchGridDefault);
+  useEffect(() => {
+    if (prevWorkbenchGridDefaultRef.current !== workbenchGridDefault) {
+      prevWorkbenchGridDefaultRef.current = workbenchGridDefault;
+      queueMicrotask(() => setShowGrid(workbenchGridDefault));
+    }
+  }, [workbenchGridDefault]);
   const [spacePressed, setSpacePressed] = useState(false);
   const [clipboardItem, setClipboardItem] = useState<
     | { kind: "card"; card: WorkbenchCard }
@@ -456,9 +490,12 @@ export default function WorkbenchView({
 
   // Inline sketch text editor
   const [editingText, setEditingText] = useState<{
+    id?: string;
     x: number;
     y: number;
     value: string;
+    color?: string;
+    fontSize?: number;
   } | null>(null);
 
   // Context Menu
@@ -500,6 +537,7 @@ export default function WorkbenchView({
     null,
   );
   const viewportRef = useRef(viewport);
+  const twoFingerTapRef = useRef(new TwoFingerTapTracker());
   useEffect(() => {
     viewportRef.current = viewport;
   }, [viewport]);
@@ -573,24 +611,88 @@ export default function WorkbenchView({
     origStroke: WorkbenchStroke;
   } | null>(null);
 
-  const flushBoardPersist = useCallback((boardId: string) => {
-    const patch = pendingPatchesRef.current.get(boardId);
-    if (!patch) return;
-    pendingPatchesRef.current.delete(boardId);
-    const timer = saveTimersRef.current.get(boardId);
-    if (timer) {
-      clearTimeout(timer);
-      saveTimersRef.current.delete(boardId);
-    }
-    onUpdateWorkbenchRef.current(boardId, patch);
-  }, []);
+  const flushBoardPersist = useCallback(
+    (boardId: string) => {
+      const patch = pendingPatchesRef.current.get(boardId);
+      if (!patch) return;
+      pendingPatchesRef.current.delete(boardId);
+      const timer = saveTimersRef.current.get(boardId);
+      if (timer) {
+        clearTimeout(timer);
+        saveTimersRef.current.delete(boardId);
+      }
+      onUpdateWorkbenchRef.current(boardId, patch);
 
-  const schedulePersist = useCallback(
+      if (collabClient && canEditDoc && boardId === collabClient.noteId) {
+        const nextTitle = patch.title ?? boardTitle;
+        const nextCards = patch.cards ?? cardsRef.current;
+        const nextEdges = patch.edges ?? edgesRef.current;
+        const nextStrokes = patch.strokes ?? strokesRef.current;
+        const nextData = {
+          version: 1 as const,
+          mode: "workbench" as const,
+          layoutMode: "infinite" as const,
+          sheets: [],
+          cards: nextCards,
+          edges: nextEdges,
+          strokes: nextStrokes,
+          viewport: viewportRef.current,
+        };
+        applySketchbookDataToYDoc(collabClient.ydoc, nextData, "local");
+        if (patch.title !== undefined) {
+          patchDocMetaInYDoc(collabClient.ydoc, { title: nextTitle }, "local");
+        }
+        collabClient.setProjectedFields({
+          ...(patch.title !== undefined ? { title: nextTitle } : {}),
+          sketchbookData: serializeSketchbookData(nextData),
+        });
+      }
+    },
+    [collabClient, canEditDoc, boardTitle],
+  );
+
+    const schedulePersist = useCallback(
     (next: WorkbenchPatch) => {
       if (!activeWorkbench) return;
+      if (
+        !canEditDoc &&
+        (next.title !== undefined ||
+          next.cards !== undefined ||
+          next.edges !== undefined ||
+          next.strokes !== undefined)
+      ) {
+        return;
+      }
       const id = activeWorkbench.id;
+      const patch: WorkbenchPatch = { ...next };
+
+      if (
+        patch.title === undefined &&
+        isUntitledPlaceholder(boardTitle) &&
+        (patch.cards !== undefined || patch.strokes !== undefined)
+      ) {
+        const derived = deriveTitleFromSketchbook(
+          serializeSketchbookData({
+            version: 1,
+            mode: "workbench",
+            layoutMode: "infinite",
+            sheets: [],
+            cards: patch.cards ?? cards,
+            strokes: patch.strokes ?? strokes,
+            edges: patch.edges ?? edges,
+            viewport: patch.viewport ?? viewport,
+          }),
+          "workbench",
+          activeWorkbench.createdAt,
+        );
+        if (derived) {
+          patch.title = derived;
+          setBoardTitle(derived);
+        }
+      }
+
       const existingPatch = pendingPatchesRef.current.get(id) ?? {};
-      pendingPatchesRef.current.set(id, { ...existingPatch, ...next });
+      pendingPatchesRef.current.set(id, { ...existingPatch, ...patch });
 
       const existingTimer = saveTimersRef.current.get(id);
       if (existingTimer) clearTimeout(existingTimer);
@@ -600,8 +702,98 @@ export default function WorkbenchView({
       }, 250);
       saveTimersRef.current.set(id, timer);
     },
-    [activeWorkbench, flushBoardPersist],
+    [activeWorkbench, boardTitle, cards, edges, flushBoardPersist, strokes, viewport, canEditDoc],
   );
+
+  const collabBoardBootstrappedRef = useRef<string | null>(null);
+
+  // Live CRDT sync for Workboard cards, edges, strokes, and title
+  useEffect(() => {
+    const boardId = activeWorkbench?.id;
+    if (!boardId || !collabClient || !collab?.collabReady) return;
+    const ydoc = collabClient.ydoc;
+
+    if (collabBoardBootstrappedRef.current !== boardId) {
+      collabBoardBootstrappedRef.current = boardId;
+      const yCards = ydoc.getMap("sketch-cards");
+      const yStrokes = ydoc.getMap("sketch-strokes");
+      const yEdges = ydoc.getMap("sketch-edges");
+
+      if (
+        !collab.hadServerCrdtState &&
+        yCards.size === 0 &&
+        yStrokes.size === 0 &&
+        yEdges.size === 0
+      ) {
+        const snapshotData = {
+          version: 1 as const,
+          mode: "workbench" as const,
+          layoutMode: "infinite" as const,
+          sheets: [],
+          cards: cardsRef.current,
+          edges: edgesRef.current,
+          strokes: strokesRef.current,
+          viewport: viewportRef.current,
+        };
+        applySketchbookDataToYDoc(ydoc, snapshotData, "local-bootstrap");
+        patchDocMetaInYDoc(
+          ydoc,
+          { title: activeWorkbench?.title ?? "" },
+          "local-bootstrap",
+        );
+        void collabClient.bootstrapServerOnce({
+          title: activeWorkbench?.title ?? "",
+          sketchbookData: serializeSketchbookData(snapshotData),
+        });
+      } else if (yCards.size > 0 || yStrokes.size > 0 || yEdges.size > 0) {
+        const extracted = extractSketchbookDataFromYDoc(
+          ydoc,
+          viewportRef.current,
+          "workbench",
+        );
+        cardsRef.current = extracted.cards;
+        edgesRef.current = extracted.edges;
+        strokesRef.current = extracted.strokes;
+        setCards(extracted.cards);
+        setEdges(extracted.edges);
+        setStrokes(extracted.strokes);
+        const meta = readDocMetaFromYDoc(ydoc);
+        if (meta.title !== undefined && meta.title !== boardTitle) {
+          setBoardTitle(meta.title);
+        }
+      }
+    }
+
+    const handleAfterTx = (tx: unknown) => {
+      const origin = (tx as { origin?: unknown })?.origin;
+      if (origin !== "remote") return;
+      const extracted = extractSketchbookDataFromYDoc(
+        ydoc,
+        viewportRef.current,
+        "workbench",
+      );
+      cardsRef.current = extracted.cards;
+      edgesRef.current = extracted.edges;
+      strokesRef.current = extracted.strokes;
+      setCards(extracted.cards);
+      setEdges(extracted.edges);
+      setStrokes(extracted.strokes);
+      const meta = readDocMetaFromYDoc(ydoc);
+      if (meta.title !== undefined) {
+        setBoardTitle(meta.title);
+      }
+      void updateLocalNoteFromRemoteCollab(boardId, {
+        ...(meta.title !== undefined ? { title: meta.title } : {}),
+        sketchbookData: serializeSketchbookData(extracted),
+      });
+    };
+
+    ydoc.on("afterTransaction", handleAfterTx);
+    return () => {
+      ydoc.off("afterTransaction", handleAfterTx);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWorkbench?.id, collabClient, collab?.collabReady, collab?.hadServerCrdtState]);
 
   const hasActiveWorkbench = Boolean(activeWorkbench);
 
@@ -613,6 +805,34 @@ export default function WorkbenchView({
     },
     [schedulePersist],
   );
+
+  // Register anchor jump handler so clicking a thread pans cleanly to its card/pin
+  useEffect(() => {
+    if (!collab) return;
+    collab.registerAnchorJumpHandler((_anchorType, anchorData) => {
+      let wx = anchorData.worldX;
+      let wy = anchorData.worldY;
+      if (anchorData.cardId) {
+        const card = cardsRef.current.find((c) => c.id === anchorData.cardId);
+        if (card) {
+          wx = card.x + card.width / 2;
+          wy = card.y + card.height / 2;
+          setSelectedCardId(card.id);
+        }
+      }
+      if (typeof wx !== "number" || typeof wy !== "number") return;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const width = rect?.width ?? 800;
+      const height = rect?.height ?? 600;
+      const z = viewportRef.current.zoom;
+      applyViewport({
+        x: Math.round(width / 2 - wx * z),
+        y: Math.round(height / 2 - wy * z),
+        zoom: z,
+      });
+    });
+    return () => collab.registerAnchorJumpHandler(null);
+  }, [collab, applyViewport]);
 
   useEffect(() => {
     const pendingPatches = pendingPatchesRef.current;
@@ -1223,9 +1443,74 @@ export default function WorkbenchView({
     [activeWorkbench, getViewportCenterWorld, addCard],
   );
 
+  const beginEditTextStroke = useCallback((stroke: WorkbenchStroke) => {
+    if (stroke.tool !== "text") return;
+    setEditingText({
+      id: stroke.id,
+      x: stroke.x ?? 0,
+      y: stroke.y ?? 0,
+      value: stroke.text ?? "",
+      color: stroke.color,
+      fontSize: stroke.fontSize,
+    });
+  }, []);
+
+  const findStrokeAtPoint = useCallback(
+    (pt: Point, onlyText = false): WorkbenchStroke | null => {
+      const tolerance = 10 / Math.max(0.25, viewportRef.current.zoom);
+      for (let i = strokesRef.current.length - 1; i >= 0; i--) {
+        const s = strokesRef.current[i];
+        if (onlyText && s.tool !== "text") continue;
+        if (
+          s.tool === "text" ||
+          s.tool === "rect" ||
+          s.tool === "diamond" ||
+          s.tool === "ellipse"
+        ) {
+          const b = getStrokeBounds(s);
+          if (
+            pt.x >= b.x - 6 &&
+            pt.x <= b.x + b.width + 6 &&
+            pt.y >= b.y - 6 &&
+            pt.y <= b.y + b.height + 6
+          ) {
+            return s;
+          }
+        }
+        if (doesEraserSegmentHitStroke(pt, pt, s, tolerance)) {
+          return s;
+        }
+      }
+      return null;
+    },
+    [],
+  );
+
   const commitTextStroke = useCallback(() => {
     if (!editingText) return;
     const trimmed = editingText.value.trim();
+
+    if (editingText.id) {
+      if (trimmed) {
+        setStrokes((prev) => {
+          const next = prev.map((s) =>
+            s.id === editingText.id ? { ...s, text: trimmed } : s,
+          );
+          schedulePersist({ strokes: next });
+          return next;
+        });
+      } else {
+        setStrokes((prev) => {
+          const next = prev.filter((s) => s.id !== editingText.id);
+          schedulePersist({ strokes: next });
+          return next;
+        });
+      }
+      setRedoStrokes([]);
+      setEditingText(null);
+      return;
+    }
+
     if (trimmed) {
       const created: WorkbenchStroke = {
         id: crypto.randomUUID(),
@@ -1277,6 +1562,8 @@ export default function WorkbenchView({
       return;
     }
 
+    if (!canEditDoc) return;
+
     if (tool === "select") {
       setSelectedCardId(null);
       setSelectedStrokeId(null);
@@ -1312,7 +1599,12 @@ export default function WorkbenchView({
 
     if (tool === "text") {
       e.preventDefault();
-      setEditingText({ x: pt.x, y: pt.y, value: "" });
+      const existingText = findStrokeAtPoint(pt, true);
+      if (existingText) {
+        beginEditTextStroke(existingText);
+      } else {
+        setEditingText({ x: pt.x, y: pt.y, value: "" });
+      }
       return;
     }
 
@@ -1355,6 +1647,12 @@ export default function WorkbenchView({
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const worldPt = screenToWorld(e.clientX, e.clientY);
+    collabClient?.sendPresenceHeartbeat({
+      surface: "workbench",
+      cursor: { x: Math.round(worldPt.x), y: Math.round(worldPt.y) },
+      tool,
+      activeCardId: selectedCardId,
+    });
     if (connectFromId) {
       setPointerWorld(worldPt);
     }
@@ -1613,6 +1911,45 @@ export default function WorkbenchView({
     };
   }, [hasActiveWorkbench, applyViewport, zoomAtPoint]);
 
+  const openContextMenuAtClientPos = (clientX: number, clientY: number) => {
+    const pt = screenToWorld(clientX, clientY);
+    const hitCard = [...cardsRef.current]
+      .reverse()
+      .find(
+        (c) =>
+          pt.x >= c.x &&
+          pt.x <= c.x + c.width &&
+          pt.y >= c.y &&
+          pt.y <= c.y + c.height,
+      );
+    if (hitCard) {
+      setSelectedCardId(hitCard.id);
+      setContextMenu({
+        target: { kind: "card", card: hitCard },
+        x: clientX,
+        y: clientY,
+      });
+      return;
+    }
+    const hitStroke = findStrokeAtPoint(pt, false);
+    if (hitStroke) {
+      setSelectedStrokeId(hitStroke.id);
+      setSelectedStrokeIds(new Set([hitStroke.id]));
+      setSelectedCardId(null);
+      setContextMenu({
+        target: { kind: "stroke", stroke: hitStroke },
+        x: clientX,
+        y: clientY,
+      });
+      return;
+    }
+    setContextMenu({
+      target: { kind: "canvas", worldX: pt.x, worldY: pt.y },
+      x: clientX,
+      y: clientY,
+    });
+  };
+
   const handleCanvasPointerDownCapture = (
     e: React.PointerEvent<HTMLDivElement>,
   ) => {
@@ -1620,6 +1957,7 @@ export default function WorkbenchView({
     if ((e.target as HTMLElement | null)?.closest("[data-workbench-ui]")) {
       return;
     }
+    twoFingerTapRef.current.onPointerDown(e.pointerId, e.clientX, e.clientY);
     activeTouchPointersRef.current.set(e.pointerId, {
       x: e.clientX,
       y: e.clientY,
@@ -1651,6 +1989,7 @@ export default function WorkbenchView({
     ) {
       return;
     }
+    twoFingerTapRef.current.onPointerMove(e.pointerId, e.clientX, e.clientY);
     activeTouchPointersRef.current.set(e.pointerId, {
       x: e.clientX,
       y: e.clientY,
@@ -1695,6 +2034,22 @@ export default function WorkbenchView({
     if (activeTouchPointersRef.current.size < 2) {
       pinchStateRef.current = null;
     }
+    const tapMidpoint = twoFingerTapRef.current.onPointerUp(e.pointerId);
+    if (tapMidpoint && touchTwoFingerContextMenu) {
+      e.stopPropagation();
+      openContextMenuAtClientPos(tapMidpoint.x, tapMidpoint.y);
+    }
+  };
+
+  const handleCanvasPointerCancelCapture = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.pointerType !== "touch") return;
+    activeTouchPointersRef.current.delete(e.pointerId);
+    if (activeTouchPointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    twoFingerTapRef.current.onPointerCancel(e.pointerId);
   };
 
   // Track canvas container dimensions across window resize, sidebar toggle, and orientation changes.
@@ -2111,6 +2466,12 @@ export default function WorkbenchView({
   return (
     <div
       ref={workbenchRef}
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select")) return;
+        e.preventDefault();
+        openContextMenuAtClientPos(e.clientX, e.clientY);
+      }}
       className="relative flex h-full flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
     >
       {/* Top Workbench Bar */}
@@ -2130,20 +2491,36 @@ export default function WorkbenchView({
           </select>
 
           <input
+            ref={boardTitleInputRef}
             type="text"
             value={boardTitle}
+            disabled={!canEditDoc}
             onChange={(e) => {
               setBoardTitle(e.target.value);
               schedulePersist({ title: e.target.value });
             }}
+            placeholder="Name this board..."
             aria-label="Workbench title"
-            className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[var(--foreground)] hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none sm:w-44 sm:flex-initial md:w-52"
+            className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[var(--foreground)] placeholder:text-[var(--muted)] hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none sm:w-44 sm:flex-initial md:w-52"
           />
 
           <button
             type="button"
+            title="Rename board"
+            aria-label="Rename board"
+            onClick={() => {
+              boardTitleInputRef.current?.focus();
+              boardTitleInputRef.current?.select();
+            }}
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
-              void onCreateWorkbench(`Workbench ${workbenches.length + 1}`)
+              void onCreateWorkbench(`Board ${workbenches.length + 1}`)
             }
             title="New Workbench"
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-xs text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
@@ -2153,8 +2530,8 @@ export default function WorkbenchView({
           </button>
         </div>
 
-        {/* Quick Add Cards & Arrange */}
-        <div className="hide-scrollbar flex items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible">
+        {/* Quick Add Cards, Collab & Arrange */}
+        <div className="hide-scrollbar flex max-w-full flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -2238,24 +2615,35 @@ export default function WorkbenchView({
             onCreateSubpage={onCreateSubpage}
           />
 
-          <button
-            type="button"
-            onClick={() => void onDeleteWorkbench(activeWorkbench.id)}
-            title="Move workbench to Trash"
-            className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-red-500"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          <CollabPresenceBar compact />
 
-          {onSwitchToNotebookMode && (
+          {canCommentDoc && (
             <button
               type="button"
-              onClick={() => onSwitchToNotebookMode(activeWorkbench.id)}
-              title="Open this Sketchbook in Notebook sheet mode"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] sm:px-2.5 sm:text-xs"
+              data-testid="workbench-pin-comment-btn"
+              onClick={() =>
+                collab?.setRequestCanvasPinMode(!collab.requestCanvasPinMode)
+              }
+              title="Pin a comment on this board"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors sm:px-2.5 sm:text-xs ${
+                collab?.requestCanvasPinMode
+                  ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              }`}
             >
-              <PenTool className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Notebook</span>
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Pin</span>
+            </button>
+          )}
+
+          {canEditDoc && (
+            <button
+              type="button"
+              onClick={() => void onDeleteWorkbench(activeWorkbench.id)}
+              title="Move workbench to Trash"
+              className="shrink-0 rounded-lg p-1.5 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-red-500"
+            >
+              <Trash2 className="h-4 w-4" />
             </button>
           )}
         </div>
@@ -2285,19 +2673,22 @@ export default function WorkbenchView({
         onPointerDownCapture={handleCanvasPointerDownCapture}
         onPointerMoveCapture={handleCanvasPointerMoveCapture}
         onPointerUpCapture={handleCanvasPointerEndCapture}
-        onPointerCancelCapture={handleCanvasPointerEndCapture}
+        onPointerCancelCapture={handleCanvasPointerCancelCapture}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
         onPointerCancel={handleCanvasPointerUp}
+        onDoubleClick={(e) => {
+          const pt = screenToWorld(e.clientX, e.clientY);
+          const hitText = findStrokeAtPoint(pt, true);
+          if (hitText) {
+            beginEditTextStroke(hitText);
+          }
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
-          const pt = screenToWorld(e.clientX, e.clientY);
-          setContextMenu({
-            target: { kind: "canvas", worldX: pt.x, worldY: pt.y },
-            x: e.clientX,
-            y: e.clientY,
-          });
+          e.stopPropagation();
+          openContextMenuAtClientPos(e.clientX, e.clientY);
         }}
         onDragOver={(e) => {
           e.preventDefault();
@@ -2480,12 +2871,14 @@ export default function WorkbenchView({
               selectedStrokeIds={selectedStrokeIds}
               lassoPath={lassoPath}
               tool={tool}
+              editingStrokeId={editingText?.id ?? null}
               onSelectStroke={(id) => {
                 setSelectedStrokeId(id);
                 setSelectedStrokeIds(id ? new Set([id]) : new Set());
                 setSelectedCardId(null);
               }}
               onEraseStroke={removeStroke}
+              onDoubleClickStroke={beginEditTextStroke}
               onStartDragStroke={(e, stroke) => {
                 const origMap = new Map<string, WorkbenchStroke>();
                 if (
@@ -2549,8 +2942,10 @@ export default function WorkbenchView({
               style={{
                 left: editingText.x,
                 top: editingText.y,
-                color: strokeColor,
-                fontSize: strokeWidth === 2 ? 15 : strokeWidth === 7 ? 24 : 18,
+                color: editingText.color ?? strokeColor,
+                fontSize:
+                  editingText.fontSize ??
+                  (strokeWidth === 2 ? 15 : strokeWidth === 7 ? 24 : 18),
               }}
               className={`absolute z-40 min-h-[36px] min-w-[160px] resize border border-dashed border-[var(--accent)] bg-transparent p-1 focus:outline-none ${
                 sketchFont === "virgil"
@@ -2646,6 +3041,20 @@ export default function WorkbenchView({
                     setTool("connect");
                     setConnectFromId(id);
                   }}
+                  onCommentCard={
+                    canCommentDoc
+                      ? (targetCard) =>
+                          collab?.openThreadComposer("CANVAS_CARD", {
+                            cardId: targetCard.id,
+                            cardTitle: targetCard.title || "Sticky Note",
+                            worldX: Math.round(
+                              targetCard.x + targetCard.width / 2,
+                            ),
+                            worldY: Math.round(targetCard.y),
+                            surface: "workbench",
+                          })
+                      : undefined
+                  }
                   onResizePointerDown={(e) => {
                     e.stopPropagation();
                     resizeCardRef.current = {
@@ -2699,6 +3108,26 @@ export default function WorkbenchView({
                   />
 
                   <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    {canCommentDoc && (
+                      <button
+                        type="button"
+                        title="Comment on card"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          collab?.openThreadComposer("CANVAS_CARD", {
+                            cardId: card.id,
+                            cardTitle: card.title || "Card",
+                            worldX: Math.round(card.x + card.width / 2),
+                            worldY: Math.round(card.y),
+                            surface: "workbench",
+                          });
+                        }}
+                        className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--accent)]"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       title="Connect to another card"
@@ -2886,6 +3315,12 @@ export default function WorkbenchView({
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        <RemoteCursorsOverlay
+          viewport={viewport}
+          surface="workbench"
+          canvasRef={canvasRef}
+        />
       </div>
 
       {/* Workbench Right-Click Context Menu */}

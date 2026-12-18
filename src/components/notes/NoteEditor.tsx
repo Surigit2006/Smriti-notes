@@ -2,21 +2,43 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import { ChevronRight, CloudOff, FileText, Folder, LayoutGrid, PenTool } from "lucide-react";
+import { CloudOff, FileText } from "lucide-react";
 
 import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
-import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
+import { isSketchbookNote } from "@/lib/sketchbookHelpers";
 import { saveLocalAsset } from "@/database/assets";
-import { SubpagesMenuButton } from "@/components/notes/SubpagesMenuButton";
+import { updateLocalNoteFromRemoteCollab } from "@/database/notes";
+import { NotionPagesMenu } from "@/components/notes/NotionPagesMenu";
+import PageTopbar from "@/components/notes/PageTopbar";
+import {
+  PageCoverBanner,
+  PageIconAndControls,
+} from "@/components/notes/PageHeaderMedia";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
+import {
+  deriveTitleFromNoteContent,
+  isUntitledPlaceholder,
+} from "@/lib/noteNaming";
 
-import EditorContextMenu from "@/components/editor/EditorContextMenu";
-import EditorToolbar from "@/components/editor/EditorToolbar";
-import TableContextMenu from "@/components/editor/TableContextMenu";
 import BlockDragHandle from "@/components/editor/BlockDragHandle";
+import TableFloatingBar from "@/components/editor/TableFloatingBar";
+import SlashCommandMenu, {
+  buildSlashMenuItems,
+  filterSlashMenuItems,
+  type SlashMenuItem,
+} from "@/components/editor/SlashCommandMenu";
 import NoteOutlineMinimap from "@/components/editor/NoteOutlineMinimap";
+import PageContextMenu from "@/components/editor/PageContextMenu";
+import { SelectionContextMenu } from "@/components/editor/SelectionContextMenu";
 import { PageNavigationProvider } from "@/components/editor/PageNavigationContext";
 import PageLinkPicker from "@/components/editor/PageLinkPicker";
-import { editorExtensions } from "@/components/editor/EditorExtensions";
+import { createEditorExtensions } from "@/components/editor/EditorExtensions";
+import { useOptionalCollab } from "@/components/collab/CollabContext";
+import {
+  getDocMetaMap,
+  patchDocMetaInYDoc,
+  readDocMetaFromYDoc,
+} from "@/lib/collab/crdtSchema";
 import type { ImageLayout } from "@/components/editor/ResizableImageWrapper";
 import {
   classifyUrl,
@@ -41,6 +63,8 @@ type NoteEditorProps = {
     title?: string,
     options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ) => Promise<LocalNote | null>;
+  onTogglePin?: () => void;
+  onTrashNote?: () => void;
 };
 
 type PendingChanges = {
@@ -48,9 +72,10 @@ type PendingChanges = {
   content?: string;
 };
 
-type ContextMenuState = {
-  x: number;
-  y: number;
+type SlashMenuState = {
+  query: string;
+  range: { from: number; to: number };
+  position: { x: number; y: number } | null;
 };
 
 export default function NoteEditor({
@@ -60,11 +85,35 @@ export default function NoteEditor({
   onNoteChange,
   onOpenNoteById,
   onCreateSubpage,
+  onTogglePin,
+  onTrashNote,
 }: NoteEditorProps) {
-  const [title, setTitle] = useState(note?.title ?? "");
+  const settingsCtx = useOptionalSmritiSettings();
+  const collab = useOptionalCollab();
+  const canEditDoc = collab?.canEditDoc ?? true;
+  const pageIndicatorPlacement =
+    settingsCtx?.settings.pageIndicatorPlacement ?? "topbar";
+  const editorFont = settingsCtx?.settings.editorFont ?? "sans";
+  const smallText = settingsCtx?.settings.smallText ?? false;
+  const fullWidth = settingsCtx?.settings.fullWidth ?? false;
+  const showOfflineIndicator =
+    settingsCtx?.settings.showOfflineIndicator ?? true;
+
+  const [title, setTitle] = useState(() =>
+    isUntitledPlaceholder(note?.title) ? "" : (note?.title ?? ""),
+  );
   const [isOnline, setIsOnline] = useState(true);
 
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [slashState, setSlashState] = useState<SlashMenuState | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [selectionMenu, setSelectionMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
   const [pagePickerState, setPagePickerState] = useState<{
     position: { x: number; y: number } | null;
     triggerFrom: number | null;
@@ -77,6 +126,12 @@ export default function NoteEditor({
   } | null>(null);
 
   const activeNoteIdRef = useRef(note?.id ?? null);
+  const loadedNoteIdRef = useRef<string | null>(null);
+  const titleInputFocusedRef = useRef(false);
+  const manualTitleRef = useRef(!isUntitledPlaceholder(note?.title));
+  const autoTitleRef = useRef(
+    isUntitledPlaceholder(note?.title) ? "" : (note?.title ?? ""),
+  );
   const onNoteChangeRef = useRef(onNoteChange);
 
   const pendingChangesRef = useRef<Map<string, PendingChanges>>(new Map());
@@ -87,6 +142,12 @@ export default function NoteEditor({
 
   const editorRef = useRef<Editor | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const slashStateRef = useRef<SlashMenuState | null>(null);
+  const slashIndexRef = useRef(0);
+  const slashItemsRef = useRef<SlashMenuItem[]>([]);
+  const executeSlashItemRef = useRef<(item: SlashMenuItem) => void>(() => {});
+  const isPointerSelectingRef = useRef(false);
+  const selectionMenuRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const updateOnlineStatus = () => {
@@ -111,17 +172,6 @@ export default function NoteEditor({
   useEffect(() => {
     activeNoteIdRef.current = note?.id ?? null;
   }, [note?.id]);
-
-  const [prevNoteId, setPrevNoteId] = useState(note?.id);
-  const [prevNoteTitle, setPrevNoteTitle] = useState(note?.title);
-  if (note?.id !== prevNoteId || note?.title !== prevNoteTitle) {
-    setPrevNoteId(note?.id);
-    setPrevNoteTitle(note?.title);
-    setTitle(note?.title ?? "");
-    setContextMenu(null);
-    setPagePickerState(null);
-    setLinkPasteState(null);
-  }
 
   const handleSelectPasteMode = useCallback(
     (mode: PasteMode) => {
@@ -262,10 +312,31 @@ export default function NoteEditor({
     [flushSave],
   );
 
+  const collabClient = collab?.client ?? null;
+  const collabBootstrapDoneRef = useRef<string | null>(null);
+
+  const editorExtensionsResolved = useMemo(
+    () =>
+      createEditorExtensions(
+        collabClient
+          ? {
+              ydoc: collabClient.ydoc,
+              provider: collabClient.tiptapProvider,
+              user: {
+                name: collab?.userName ?? "You",
+                color: collab?.userColor ?? "#2563eb",
+              },
+            }
+          : null,
+      ),
+    [collabClient, collab?.userName, collab?.userColor],
+  );
+
   const editor = useEditor(
     {
-      extensions: editorExtensions,
+      extensions: editorExtensionsResolved,
       content: "",
+      editable: canEditDoc,
       immediatelyRender: false,
 
       editorProps: {
@@ -273,6 +344,46 @@ export default function NoteEditor({
           class:
             "smriti-editor-content min-h-full max-w-none outline-none focus:outline-none",
           spellcheck: "true",
+        },
+
+        handleKeyDown(_view, event) {
+          const activeSlash = slashStateRef.current;
+          if (!activeSlash) return false;
+
+          const items = slashItemsRef.current;
+
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setSlashState(null);
+            return true;
+          }
+
+          if (items.length === 0) return false;
+
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setSlashIndex((slashIndexRef.current + 1) % items.length);
+            return true;
+          }
+
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setSlashIndex(
+              (slashIndexRef.current - 1 + items.length) % items.length,
+            );
+            return true;
+          }
+
+          if (event.key === "Enter") {
+            event.preventDefault();
+            const chosen = items[slashIndexRef.current] ?? items[0];
+            if (chosen) {
+              executeSlashItemRef.current(chosen);
+            }
+            return true;
+          }
+
+          return false;
         },
 
         handlePaste(view, event) {
@@ -704,12 +815,19 @@ export default function NoteEditor({
         },
       },
 
-      onUpdate({ editor: currentEditor }) {
+      onUpdate({ editor: currentEditor, transaction }) {
         const id = activeNoteIdRef.current;
         if (!id) return;
 
-        // Detect `[[` typed in editor to trigger page reference picker
-        const { from, empty } = currentEditor.state.selection;
+        const isRemoteYjsTx = Boolean(transaction?.getMeta("y-sync$"));
+        if (isRemoteYjsTx) {
+          const remoteHtml = currentEditor.getHTML();
+          void updateLocalNoteFromRemoteCollab(id, { content: remoteHtml });
+          return;
+        }
+
+        // Detect `[[` typed in editor to trigger page reference picker, or `/` for slash blocks
+        const { from, empty, $from } = currentEditor.state.selection;
         if (empty && from >= 3) {
           const twoChars = currentEditor.state.doc.textBetween(from - 2, from);
           if (twoChars === "[[") {
@@ -728,18 +846,92 @@ export default function NoteEditor({
           }
         }
 
+        if (
+          empty &&
+          $from.parent.isTextblock &&
+          $from.parent.type.name !== "codeBlock"
+        ) {
+          const textBefore = $from.parent.textBetween(
+            0,
+            $from.parentOffset,
+            "\n",
+            "\ufffc",
+          );
+          const slashMatch = /(?:^|\s)\/([a-zA-Z0-9 _-]*)$/.exec(textBefore);
+          if (slashMatch) {
+            const slashLength = 1 + slashMatch[1].length;
+            const rangeFrom = from - slashLength;
+            try {
+              const coords = currentEditor.view.coordsAtPos(from);
+              setSlashState({
+                query: slashMatch[1],
+                range: { from: rangeFrom, to: from },
+                position: { x: coords.left, y: coords.bottom + 6 },
+              });
+            } catch {
+              setSlashState({
+                query: slashMatch[1],
+                range: { from: rangeFrom, to: from },
+                position: null,
+              });
+            }
+            setSlashIndex(0);
+          } else {
+            setSlashState(null);
+          }
+        } else {
+          setSlashState(null);
+        }
+
         const content = currentEditor.getHTML();
         const current = pendingChangesRef.current.get(id) ?? {};
-
-        pendingChangesRef.current.set(id, {
+        const nextPending: PendingChanges = {
           ...current,
           content,
-        });
+        };
+
+        if (!manualTitleRef.current) {
+          const derived = deriveTitleFromNoteContent(content);
+          if (derived && derived !== autoTitleRef.current) {
+            autoTitleRef.current = derived;
+            setTitle(derived);
+            nextPending.title = derived;
+          } else if (!derived && autoTitleRef.current) {
+            autoTitleRef.current = "";
+            setTitle("");
+            nextPending.title = "";
+          }
+        }
+
+        pendingChangesRef.current.set(id, nextPending);
+        if (collabClient) {
+          collabClient.setProjectedFields({
+            content,
+            ...(nextPending.title !== undefined
+              ? { title: nextPending.title }
+              : {}),
+          });
+        }
 
         scheduleSave(id);
       },
+
+      onSelectionUpdate({ editor: currentEditor }) {
+        if (
+          currentEditor.state.selection.empty &&
+          selectionMenuRef.current !== null
+        ) {
+          setSelectionMenu(null);
+        }
+        const activeSlash = slashStateRef.current;
+        if (!activeSlash) return;
+        const { from, empty } = currentEditor.state.selection;
+        if (!empty || from < activeSlash.range.from + 1 || from > activeSlash.range.to + 1) {
+          setSlashState(null);
+        }
+      },
     },
-    [note?.id, scheduleSave],
+    [scheduleSave, collabClient],
   );
 
   useEffect(() => {
@@ -747,11 +939,163 @@ export default function NoteEditor({
   }, [editor]);
 
   useEffect(() => {
-    if (!editor || !note) return;
+    selectionMenuRef.current = selectionMenu;
+  }, [selectionMenu]);
+
+  // Open floating SelectionContextMenu after text selection via drag, double-click, or Shift-keys
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const dom = editor.view.dom;
+
+    const showSelectionMenuFromEditor = () => {
+      if (editor.isDestroyed) return;
+      const { from, to, empty } = editor.state.selection;
+      if (empty || from >= to) return;
+      const text = editor.state.doc.textBetween(from, to, "\n");
+      if (!text.trim()) return;
+      try {
+        const startCoords = editor.view.coordsAtPos(from);
+        const endCoords = editor.view.coordsAtPos(to);
+        setContextMenu(null);
+        setSlashState(null);
+        setSelectionMenu({
+          x: Math.min(startCoords.left, endCoords.left),
+          y: Math.max(startCoords.bottom, endCoords.bottom),
+        });
+      } catch {
+        // Ignore coordinate lookup errors
+      }
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button === 0) {
+        isPointerSelectingRef.current = true;
+        setSelectionMenu(null);
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      window.requestAnimationFrame(showSelectionMenuFromEditor);
+    };
+
+    const handleDblClick = () => {
+      window.requestAnimationFrame(showSelectionMenuFromEditor);
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.shiftKey && e.key.startsWith("Arrow")) {
+        window.requestAnimationFrame(showSelectionMenuFromEditor);
+      }
+    };
+
+    dom.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerup", handlePointerUp);
+    dom.addEventListener("dblclick", handleDblClick);
+    dom.addEventListener("keyup", handleKeyUp);
+
+    return () => {
+      dom.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", handlePointerUp);
+      dom.removeEventListener("dblclick", handleDblClick);
+      dom.removeEventListener("keyup", handleKeyUp);
+    };
+  }, [editor]);
+
+  // Only hydrate editor content when switching notes or applying an external update
+  // while the user is not actively editing this note. This prevents autosave
+  // cycles from resetting selection/list state mid-typing.
+  useEffect(() => {
+    if (!note) {
+      loadedNoteIdRef.current = null;
+      return;
+    }
+
+    const previousId = loadedNoteIdRef.current;
+    const switchedNote = previousId !== note.id;
+
+    if (switchedNote) {
+      if (previousId && pendingChangesRef.current.has(previousId)) {
+        void flushSave(previousId);
+      }
+
+      loadedNoteIdRef.current = note.id;
+      const initialCleanTitle = isUntitledPlaceholder(note.title)
+        ? ""
+        : (note.title ?? "");
+      manualTitleRef.current = !isUntitledPlaceholder(note.title);
+      autoTitleRef.current = initialCleanTitle;
+      setTitle(initialCleanTitle);
+      setContextMenu(null);
+      setSelectionMenu(null);
+      setSlashState(null);
+      setPagePickerState(null);
+      setLinkPasteState(null);
+    } else if (
+      !titleInputFocusedRef.current &&
+      !pendingChangesRef.current.get(note.id)?.title &&
+      !isUntitledPlaceholder(note.title) &&
+      title !== (note.title ?? "")
+    ) {
+      manualTitleRef.current = true;
+      autoTitleRef.current = note.title ?? "";
+      setTitle(note.title ?? "");
+    }
+
+    if (!editor) return;
+
+    if (collab) {
+      if (!collabClient || !collab.collabReady) return;
+      if (collabBootstrapDoneRef.current === note.id) return;
+
+      const fragment = collabClient.ydoc.getXmlFragment("prosemirror");
+      const savedContent = note.content ?? "";
+
+      if (
+        !collab.hadServerCrdtState &&
+        fragment.length === 0 &&
+        savedContent.trim().length > 0
+      ) {
+        collabBootstrapDoneRef.current = note.id;
+        queueMicrotask(() => {
+          if (editor.isDestroyed) return;
+          editor.commands.setContent(savedContent, { emitUpdate: false });
+          void collabClient.bootstrapServerOnce({
+            content: savedContent,
+            title: note.title,
+            icon: note.icon,
+            cover: note.cover,
+          });
+        });
+      } else {
+        collabBootstrapDoneRef.current = note.id;
+        const meta = readDocMetaFromYDoc(collabClient.ydoc);
+        if (!meta.title && note.title && canEditDoc) {
+          patchDocMetaInYDoc(
+            collabClient.ydoc,
+            {
+              title: note.title,
+              icon: note.icon ?? null,
+              cover: note.cover ?? null,
+            },
+            "local",
+          );
+        }
+      }
+      return;
+    }
 
     const savedContent = note.content ?? "";
 
-    if (editor.getHTML() === savedContent) return;
+    if (!switchedNote) {
+      if (editor.isFocused || pendingChangesRef.current.has(note.id)) {
+        return;
+      }
+      if (editor.getHTML() === savedContent) {
+        return;
+      }
+    }
 
     let cancelled = false;
 
@@ -775,18 +1119,89 @@ export default function NoteEditor({
     return () => {
       cancelled = true;
     };
-  }, [editor, note]);
+  }, [editor, flushSave, note, title, collabClient, collab?.collabReady, collab?.hadServerCrdtState, canEditDoc]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.setEditable(canEditDoc);
+  }, [editor, canEditDoc]);
+
+  // Sync doc-meta (title, icon, cover) live across collaborators
+  useEffect(() => {
+    if (!collabClient || !note) return;
+    const yMeta = getDocMetaMap(collabClient.ydoc);
+
+    const observer = (
+      _events: unknown,
+      transaction: { origin?: unknown },
+    ) => {
+      if (transaction?.origin !== "remote") return;
+      const meta = readDocMetaFromYDoc(collabClient.ydoc);
+      const patch: Partial<Omit<LocalNote, "id" | "createdAt">> = {};
+      if (meta.title !== undefined && meta.title !== title) {
+        manualTitleRef.current = meta.title.trim().length > 0;
+        autoTitleRef.current = meta.title;
+        setTitle(meta.title);
+        patch.title = meta.title;
+      }
+      if (meta.icon !== undefined && meta.icon !== note.icon) {
+        patch.icon = meta.icon;
+      }
+      if (meta.cover !== undefined && meta.cover !== note.cover) {
+        patch.cover = meta.cover;
+      }
+      if (Object.keys(patch).length > 0) {
+        void updateLocalNoteFromRemoteCollab(note.id, patch);
+      }
+    };
+
+    yMeta.observe(observer);
+    return () => {
+      yMeta.unobserve(observer);
+    };
+  }, [collabClient, note, title]);
+
+  // Register anchor jump handler so clicking a thread in the Chat Sidebar focuses/scrolls to its block
+  useEffect(() => {
+    if (!collab || !editor) return;
+    collab.registerAnchorJumpHandler((_anchorType, anchorData) => {
+      const container = editor.view.dom;
+      const needle = anchorData.quoteText?.trim().toLowerCase();
+      if (!needle) {
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      const candidates = Array.from(
+        container.querySelectorAll("p, h1, h2, h3, h4, li, blockquote, pre"),
+      ) as HTMLElement[];
+      const target = candidates.find((el) =>
+        el.textContent?.toLowerCase().includes(needle),
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.style.transition = "background-color 280ms ease";
+        const prevBg = target.style.backgroundColor;
+        target.style.backgroundColor =
+          "color-mix(in srgb, var(--accent) 18%, transparent)";
+        window.setTimeout(() => {
+          target.style.backgroundColor = prevBg;
+        }, 1600);
+      }
+    });
+    return () => collab.registerAnchorJumpHandler(null);
+  }, [collab, editor]);
 
   useEffect(() => {
     const timers = saveTimersRef.current;
     const pending = pendingChangesRef.current;
 
-    return () => {
+    const flushAllPending = () => {
       for (const timer of timers.values()) {
         clearTimeout(timer);
       }
-
       timers.clear();
+
+      if (pending.size === 0) return;
 
       const pendingToFlush = new Map(pending);
       pending.clear();
@@ -795,10 +1210,19 @@ export default function NoteEditor({
         void onNoteChangeRef.current(noteId, changes);
       }
     };
+
+    window.addEventListener("pagehide", flushAllPending);
+
+    return () => {
+      window.removeEventListener("pagehide", flushAllPending);
+      flushAllPending();
+    };
   }, []);
 
   function handleTitleChange(value: string) {
     setTitle(value);
+    autoTitleRef.current = value;
+    manualTitleRef.current = value.trim().length > 0;
 
     const id = activeNoteIdRef.current;
     if (!id) return;
@@ -810,45 +1234,13 @@ export default function NoteEditor({
       title: value,
     });
 
-    scheduleSave(id);
-  }
-
-  function handleContextMenu(event: React.MouseEvent<HTMLDivElement>) {
-    // Table cells have their own right-click menu (TableContextMenu)
-    if ((event.target as HTMLElement).closest("td, th")) return;
-
-    event.preventDefault();
-
-    if (!editor) return;
-
-    setContextMenu({
-      x: event.clientX,
-      y: event.clientY,
-    });
-  }
-
-  const breadcrumbs = useMemo(() => {
-    if (!note) return [];
-    const noteMap = new Map(notes.map((n) => [n.id, n]));
-    const chain: LocalNote[] = [];
-    const visited = new Set<string>([note.id]);
-
-    let parentId = note.parentId ?? null;
-    while (parentId && !visited.has(parentId)) {
-      visited.add(parentId);
-      const parent = noteMap.get(parentId);
-      if (!parent || parent.isTrashed) break;
-      chain.unshift(parent);
-      parentId = parent.parentId ?? null;
+    if (collabClient && canEditDoc) {
+      patchDocMetaInYDoc(collabClient.ydoc, { title: value }, "local");
+      collabClient.setProjectedFields({ title: value });
     }
 
-    return chain;
-  }, [note, notes]);
-
-  const currentFolder = useMemo(() => {
-    if (!note?.folderId) return null;
-    return folders.find((f) => f.id === note.folderId && !f.isTrashed) ?? null;
-  }, [note, folders]);
+    scheduleSave(id);
+  }
 
   const handleOpenPagePickerFromToolbar = useCallback(() => {
     if (!editor) return;
@@ -1001,6 +1393,116 @@ export default function NoteEditor({
     ],
   );
 
+  const handleCreateSubpageFromSlash = useCallback(
+    async (kind: NoteKind) => {
+      if (!note || !onCreateSubpage) return;
+      const created = await onCreateSubpage(note.id, undefined, {
+        openAfterCreate: false,
+        kind,
+      });
+      if (created) {
+        await insertSubpageBlockAndSave(created);
+        await flushSave(note.id);
+        onOpenNoteById?.(created.id);
+      }
+    },
+    [flushSave, insertSubpageBlockAndSave, note, onCreateSubpage, onOpenNoteById],
+  );
+
+  const slashItems = useMemo(
+    () =>
+      filterSlashMenuItems(
+        buildSlashMenuItems(Boolean(onCreateSubpage)),
+        slashState?.query ?? "",
+      ),
+    [onCreateSubpage, slashState?.query],
+  );
+
+  const executeSlashItem = useCallback(
+    (item: SlashMenuItem) => {
+      const currentEditor = editorRef.current;
+      const activeSlash = slashStateRef.current;
+      if (currentEditor && activeSlash) {
+        item.run(currentEditor, activeSlash.range);
+      }
+      setSlashState(null);
+      if (item.subpageKind) {
+        void handleCreateSubpageFromSlash(item.subpageKind);
+      }
+    },
+    [handleCreateSubpageFromSlash],
+  );
+
+  useEffect(() => {
+    slashStateRef.current = slashState;
+    slashIndexRef.current = slashIndex;
+    slashItemsRef.current = slashItems;
+    executeSlashItemRef.current = executeSlashItem;
+  }, [executeSlashItem, slashIndex, slashItems, slashState]);
+
+  const handleCopyPageContents = useCallback(async () => {
+    const text = [title.trim(), editor?.getText() ?? ""]
+      .filter(Boolean)
+      .join("\n\n");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  }, [editor, title]);
+
+  const handleContextMenu = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!editor) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        target.closest("input, textarea, select") &&
+        !target.closest(".ProseMirror")
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      setSlashState(null);
+      setPagePickerState(null);
+      setLinkPasteState(null);
+
+      // Right-clicking non-empty selected text inside the editor opens the compact SelectionContextMenu.
+      const { from, to, empty } = editor.state.selection;
+      if (
+        !empty &&
+        target?.closest(".ProseMirror") &&
+        editor.state.doc.textBetween(from, to, "\n").trim().length > 0
+      ) {
+        setContextMenu(null);
+        setSelectionMenu({ x: event.clientX, y: event.clientY });
+        return;
+      }
+
+      setSelectionMenu(null);
+
+      // If selection is empty, place caret at the right-clicked cell/block so table & formatting actions act where the user clicked.
+      if (empty) {
+        try {
+          const hit = editor.view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          });
+          if (hit && typeof hit.pos === "number") {
+            editor.commands.setTextSelection(hit.pos);
+          }
+        } catch {
+          // Ignore coordinate mapping errors
+        }
+      }
+
+      setContextMenu({ x: event.clientX, y: event.clientY });
+    },
+    [editor],
+  );
+
   if (!note) {
     return (
       <section className="flex h-full flex-col bg-[var(--background)] text-[var(--foreground)]">
@@ -1012,11 +1514,11 @@ export default function NoteEditor({
 
             <div>
               <h2 className="text-sm font-medium text-[var(--foreground)]">
-                No note selected
+                No page open
               </h2>
 
               <p className="mt-1 text-xs text-[var(--muted)]">
-                Select a note to start writing.
+                Choose a page from the sidebar to start writing.
               </p>
             </div>
           </div>
@@ -1025,97 +1527,136 @@ export default function NoteEditor({
     );
   }
 
+  const fontClass =
+    editorFont === "serif"
+      ? "font-serif"
+      : editorFont === "mono"
+        ? "font-mono"
+        : "font-sans";
+
   return (
     <PageNavigationProvider value={pageNavValue}>
     <section className="relative flex h-full min-w-0 flex-col bg-[var(--background)] text-[var(--foreground)]">
-      {editor && <EditorToolbar editor={editor} noteId={note.id} />}
+      <PageTopbar
+        note={note}
+        notes={notes}
+        folders={folders}
+        editor={editor}
+        liveTitle={title}
+        onOpenNoteById={onOpenNoteById}
+        onCreateSubpage={pageNavValue.onCreateSubpage}
+        onTogglePin={onTogglePin}
+        onTrashNote={onTrashNote}
+      />
 
       <div
         ref={scrollContainerRef}
         data-editor-scroll
-        className="relative flex-1 overflow-y-auto bg-[var(--background)]"
         onContextMenu={handleContextMenu}
+        className="relative flex-1 overflow-y-auto bg-[var(--background)]"
       >
-        <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-8 sm:py-10 md:px-12 lg:px-16">
-          {/* Page Breadcrumbs & Subpages */}
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            {(currentFolder || breadcrumbs.length > 0) ? (
-              <nav
-                aria-label="Page hierarchy"
-                className="flex flex-wrap items-center gap-1 text-xs text-[var(--muted)]"
-              >
-                {currentFolder && (
-                  <>
-                    <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5">
-                      <Folder className="h-3 w-3 shrink-0" />
-                      <span className="max-w-[140px] truncate">
-                        {currentFolder.name}
-                      </span>
-                    </span>
-                    <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
-                  </>
-                )}
+        <PageCoverBanner
+          cover={note.cover}
+          readOnly={!canEditDoc}
+          onChangeCover={(nextCover) => {
+            if (!canEditDoc) return;
+            void onNoteChange(note.id, { cover: nextCover });
+            if (collabClient) {
+              patchDocMetaInYDoc(collabClient.ydoc, { cover: nextCover }, "local");
+              collabClient.setProjectedFields({ cover: nextCover });
+            }
+          }}
+        />
 
-                {breadcrumbs.map((ancestor) => (
-                  <span key={ancestor.id} className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenNoteById?.(ancestor.id)}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                    >
-                      {isWorkbenchSketchbook(ancestor) ? (
-                        <LayoutGrid className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                      ) : isSketchbookNote(ancestor) ? (
-                        <PenTool className="h-3 w-3 shrink-0 text-[var(--accent)]" />
-                      ) : (
-                        <FileText className="h-3 w-3 shrink-0" />
-                      )}
-                      <span className="max-w-[160px] truncate">
-                        {ancestor.title?.trim() ||
-                          (isWorkbenchSketchbook(ancestor)
-                            ? "Untitled Workbench"
-                            : isSketchbookNote(ancestor)
-                              ? "Untitled Sketchbook"
-                              : "Untitled Page")}
-                      </span>
-                    </button>
-                    <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
-                  </span>
-                ))}
+        <div
+          className={`group/page-header mx-auto w-full px-5 sm:px-10 md:px-14 ${
+            note.cover ? "pb-7 pt-5 sm:pb-10 sm:pt-6" : "py-7 sm:py-10"
+          } ${
+            fullWidth ? "max-w-none" : "max-w-[var(--page-measure)]"
+          } ${fontClass}`}
+        >
+          {/* Single Page & Subpages Indicator when positioned above title */}
+          {(pageIndicatorPlacement === "page-left" ||
+            pageIndicatorPlacement === "page-right") && (
+            <div
+              className={`mb-3 flex flex-wrap items-center gap-2 ${
+                pageIndicatorPlacement === "page-right"
+                  ? "justify-end"
+                  : "justify-start"
+              }`}
+            >
+              <NotionPagesMenu
+                currentNote={note}
+                notes={notes}
+                folders={folders}
+                align={
+                  pageIndicatorPlacement === "page-right" ? "right" : "left"
+                }
+                onOpenNoteById={onOpenNoteById}
+                onCreateSubpage={pageNavValue.onCreateSubpage}
+              />
+            </div>
+          )}
 
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 font-medium text-[var(--foreground)]">
-                  <FileText className="h-3 w-3 shrink-0 text-[var(--muted)]" />
-                  <span className="max-w-[180px] truncate">
-                    {title.trim() || "Untitled Page"}
-                  </span>
-                </span>
-              </nav>
-            ) : (
-              <div />
-            )}
-
-            <SubpagesMenuButton
-              parentId={note.id}
-              notes={notes}
-              onOpenNoteById={onOpenNoteById}
-              onCreateSubpage={pageNavValue.onCreateSubpage}
-            />
-          </div>
+          <PageIconAndControls
+            icon={note.icon}
+            cover={note.cover}
+            readOnly={!canEditDoc}
+            onChangeIcon={(nextIcon) => {
+              if (!canEditDoc) return;
+              void onNoteChange(note.id, { icon: nextIcon });
+              if (collabClient) {
+                patchDocMetaInYDoc(collabClient.ydoc, { icon: nextIcon }, "local");
+                collabClient.setProjectedFields({ icon: nextIcon });
+              }
+            }}
+            onChangeCover={(nextCover) => {
+              if (!canEditDoc) return;
+              void onNoteChange(note.id, { cover: nextCover });
+              if (collabClient) {
+                patchDocMetaInYDoc(collabClient.ydoc, { cover: nextCover }, "local");
+                collabClient.setProjectedFields({ cover: nextCover });
+              }
+            }}
+          />
 
           <input
             value={title}
+            disabled={!canEditDoc}
             onChange={(event) => handleTitleChange(event.target.value)}
-            placeholder="Untitled Page"
+            onFocus={() => {
+              titleInputFocusedRef.current = true;
+            }}
+            onBlur={() => {
+              titleInputFocusedRef.current = false;
+            }}
+            placeholder="Name this page..."
             dir="ltr"
-            className="mb-4 w-full border-0 bg-transparent text-left text-2xl font-semibold tracking-tight text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] sm:mb-6 sm:text-4xl"
+            className={`ds-display mb-4 w-full border-0 bg-transparent text-left text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] sm:mb-6 ${
+              smallText ? "text-xl sm:text-3xl" : "text-2xl sm:text-4xl"
+            }`}
           />
 
           {editor && (
             <>
-              <BlockDragHandle editor={editor} />
+              {canEditDoc && (
+                <>
+                  <TableFloatingBar editor={editor} />
+                  <BlockDragHandle
+                    editor={editor}
+                    scrollContainerRef={scrollContainerRef}
+                    noteId={note.id}
+                    noteUpdatedAt={note.updatedAt}
+                  />
+                </>
+              )}
               <EditorContent
                 editor={editor}
-                className="min-h-[300px] text-[16px] leading-7 text-[var(--foreground)] sm:min-h-[500px]"
+                className={`min-h-[300px] text-[var(--foreground)] sm:min-h-[500px] ${
+                  smallText
+                    ? "text-[14px] leading-6"
+                    : "text-[16px] leading-7"
+                }`}
               />
             </>
           )}
@@ -1129,7 +1670,7 @@ export default function NoteEditor({
         />
       )}
 
-      {!isOnline && (
+      {!isOnline && showOfflineIndicator && (
         <div className="pointer-events-none absolute bottom-3 right-3 z-40 sm:bottom-5 sm:right-5">
           <div
             className="flex items-center justify-center p-1.5 text-muted-foreground"
@@ -1142,17 +1683,44 @@ export default function NoteEditor({
         </div>
       )}
 
-      {editor && contextMenu && (
-        <EditorContextMenu
+      {editor && selectionMenu && (
+        <SelectionContextMenu
           editor={editor}
-          x={contextMenu.x}
-          y={contextMenu.y}
-          onClose={() => setContextMenu(null)}
+          anchor={selectionMenu}
+          onClose={() => setSelectionMenu(null)}
+          onOpenFullContextMenu={(pos) => setContextMenu(pos)}
+          onOpenPagePicker={handleOpenPagePickerFromToolbar}
         />
       )}
 
-      {/* Right-click menu for table cells */}
-      {editor && <TableContextMenu editor={editor} />}
+      {editor && contextMenu && (
+        <PageContextMenu
+          editor={editor}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          isPinned={Boolean(note.isPinned)}
+          onClose={() => setContextMenu(null)}
+          onCopyPageContents={() => void handleCopyPageContents()}
+          onCreateSubpage={
+            onCreateSubpage
+              ? (kind) => void handleCreateSubpageFromSlash(kind)
+              : undefined
+          }
+          onTogglePin={onTogglePin}
+          onTrashNote={onTrashNote}
+        />
+      )}
+
+      {editor && slashState && (
+        <SlashCommandMenu
+          items={slashItems}
+          position={slashState.position}
+          selectedIndex={slashIndex}
+          onSelectIndex={setSlashIndex}
+          onExecute={executeSlashItem}
+          onClose={() => setSlashState(null)}
+        />
+      )}
 
       {/* Floating Link / Media Paste popover */}
       {linkPasteState && (

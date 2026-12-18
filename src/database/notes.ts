@@ -15,6 +15,7 @@ import {
   createDefaultSketchbookData,
   serializeSketchbookData,
 } from "@/lib/sketchbookHelpers";
+import { isEmptyUntitledNote } from "@/lib/noteNaming";
 
 type NoteChanges = Partial<
   Pick<
@@ -22,6 +23,8 @@ type NoteChanges = Partial<
     | "title"
     | "content"
     | "kind"
+    | "icon"
+    | "cover"
     | "sketchbookData"
     | "folderId"
     | "parentId"
@@ -74,6 +77,7 @@ export async function createLocalNote(
   folderId: string | null = null,
   parentId: string | null = null,
   options?: {
+    id?: string;
     kind?: NoteKind;
     sketchbookMode?: SketchbookMode;
     sketchbookData?: string;
@@ -86,9 +90,8 @@ export async function createLocalNote(
     if (parent.isTrashed) {
       throw new Error("Cannot create a subpage inside a trashed page.");
     }
-    if (resolvedFolderId === null) {
-      resolvedFolderId = parent.folderId ?? null;
-    }
+    // Subpages belong strictly to their parent page, not directly to a collection folder.
+    resolvedFolderId = null;
   }
 
   if (resolvedFolderId !== null) {
@@ -113,7 +116,7 @@ export async function createLocalNote(
   await db.transaction("rw", [db.notes, db.syncOutbox, db.syncMeta], async () => {
     const ownerId = await getCurrentOwnerId();
     createdNote = {
-      id: crypto.randomUUID(),
+      id: options?.id ?? crypto.randomUUID(),
       ownerId,
       folderId: resolvedFolderId,
       parentId,
@@ -482,7 +485,57 @@ export async function moveLocalNoteToFolder(
     }
   }
 
-  await updateLocalNote(noteId, { folderId });
+  // Moving a subpage into a folder promotes it to a top-level page in that folder.
+  await updateLocalNote(noteId, {
+    folderId,
+    ...(folderId !== null && note.parentId !== null ? { parentId: null } : {}),
+  });
+}
+
+export async function purgeEmptyUntitledNotes(
+  candidateIds?: string[],
+): Promise<string[]> {
+  const timestamp = now();
+  const deletedIds: string[] = [];
+
+  await db.transaction("rw", [db.notes, db.assets, db.syncOutbox], async () => {
+    const allNotes = await db.notes.toArray();
+    const candidates = candidateIds
+      ? allNotes.filter((n) => candidateIds.includes(n.id))
+      : allNotes;
+
+    const candidateSet = new Set(candidates.map((n) => n.id));
+    const keptIds = new Set(
+      allNotes
+        .filter((n) => !candidateSet.has(n.id) || !isEmptyUntitledNote(n))
+        .map((n) => n.id),
+    );
+
+    const noteById = new Map(allNotes.map((n) => [n.id, n]));
+    const protectedIds = new Set<string>(keptIds);
+    for (const keptId of keptIds) {
+      let cur = noteById.get(keptId);
+      const visited = new Set<string>();
+      while (cur?.parentId && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        protectedIds.add(cur.parentId);
+        cur = noteById.get(cur.parentId);
+      }
+    }
+
+    const toPurge = candidates.filter((n) => !protectedIds.has(n.id));
+    for (const note of toPurge) {
+      await db.assets.where("noteId").equals(note.id).delete();
+      await db.notes.delete(note.id);
+      await enqueueSyncMutation("note", note.id, "delete", null, timestamp);
+      deletedIds.push(note.id);
+    }
+  });
+
+  if (deletedIds.length > 0) {
+    notifyOutboxChanged();
+  }
+  return deletedIds;
 }
 
 export async function getNotesInFolder(
@@ -791,4 +844,45 @@ export async function permanentlyDeleteLocalFolder(
   );
 
   notifyOutboxChanged();
+}
+
+type RemoteCollabNotePatchListener = (
+  id: string,
+  changes: Partial<
+    Pick<LocalNote, "title" | "content" | "icon" | "cover" | "sketchbookData">
+  >,
+) => void;
+
+const remoteCollabPatchListeners = new Set<RemoteCollabNotePatchListener>();
+
+export function subscribeRemoteCollabNotePatched(
+  listener: RemoteCollabNotePatchListener,
+): () => void {
+  remoteCollabPatchListeners.add(listener);
+  return () => {
+    remoteCollabPatchListeners.delete(listener);
+  };
+}
+
+/**
+ * Updates local IndexedDB note state from a verified remote CRDT update
+ * without marking the row as a local pending mutation or re-enqueuing syncOutbox.
+ */
+export async function updateLocalNoteFromRemoteCollab(
+  id: string,
+  changes: Partial<
+    Pick<LocalNote, "title" | "content" | "icon" | "cover" | "sketchbookData">
+  >,
+): Promise<void> {
+  const existing = await db.notes.get(id);
+  if (!existing) return;
+
+  await db.notes.update(id, {
+    ...changes,
+    updatedAt: now(),
+  });
+
+  for (const listener of remoteCollabPatchListeners) {
+    listener(id, changes);
+  }
 }

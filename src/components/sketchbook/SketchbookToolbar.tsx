@@ -111,7 +111,7 @@ export function SketchbookToolbar({
       onPointerDown={(e) => e.stopPropagation()}
       className="relative z-30 flex items-center justify-center border-b border-[var(--border)] bg-[var(--surface)]/92 px-2 py-1.5 backdrop-blur-md"
     >
-      <div className="hide-scrollbar flex max-w-full items-center gap-1 overflow-x-auto px-1">
+      <div className="flex max-w-full flex-wrap items-center justify-center gap-1 px-1">
         {/* Primary Ink & Navigation Tools */}
         <button
           type="button"
@@ -217,7 +217,7 @@ export function SketchbookToolbar({
 
         <button
           type="button"
-          title="Insert image onto active sheet"
+          title="Insert image onto canvas"
           aria-label="Insert image"
           onClick={onInsertImage}
           className={toolBtn(false)}

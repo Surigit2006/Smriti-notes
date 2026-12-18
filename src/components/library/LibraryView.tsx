@@ -24,6 +24,7 @@ import type {
   LocalWorkbench,
 } from "@/database/dexie";
 import { getAllLocalAssets } from "@/database/assets";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 import { getFileTypeMeta } from "@/components/workbench/fileTypeIcons";
 import {
   downloadLocalAsset,
@@ -98,6 +99,8 @@ export default function LibraryView({
   onNewSketchbook,
   onCreateWorkbench,
 }: LibraryViewProps) {
+  const showItemCounts =
+    useOptionalSmritiSettings()?.settings.showItemCounts ?? false;
   const [activeTab, setActiveTab] = useState<LibraryTab>("all");
   const [filterText, setFilterText] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("recent");
@@ -265,15 +268,15 @@ export default function LibraryView({
 
   return (
     <div className="smriti-scroll h-full overflow-y-auto bg-[var(--background)] text-[var(--foreground)]">
-      <div className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-8 sm:py-10">
+      <div className="mx-auto w-full max-w-[var(--dashboard-measure)] px-5 py-7 sm:px-8 sm:py-10">
         {/* Header */}
         <header className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--muted)]">
+            <div className="ds-eyebrow flex items-center gap-2">
               <Library className="h-3.5 w-3.5" />
               <span>Workspace Assets</span>
             </div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <h1 className="ds-display mt-1.5 text-2xl sm:text-3xl">
               Library
             </h1>
           </div>
@@ -285,8 +288,8 @@ export default function LibraryView({
               className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             >
               <Search className="h-3.5 w-3.5" />
-              <span>Search Anything</span>
-              <kbd className="hidden rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)] sm:inline">
+              <span>Search</span>
+              <kbd className="ds-kbd hidden sm:inline-flex">
                 Ctrl+K
               </kbd>
             </button>
@@ -381,15 +384,15 @@ export default function LibraryView({
           <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)]/50 px-6 py-14 text-center">
             <p className="text-sm font-medium text-[var(--foreground)]">
               {q
-                ? "No matching assets found in your library."
+                ? "No matching items"
                 : activeTab === "files" && !assetsLoaded
-                  ? "Loading files and media..."
-                  : "Nothing here yet."}
+                  ? "Loading files..."
+                  : "No items yet"}
             </p>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {q
-                ? "Try clearing the filter or press Ctrl+K to search everything."
-                : "Create a page, start a workbench, or upload files to see them here."}
+                ? "Clear the filter or press Ctrl+K to search everything."
+                : "Create a page, sketchbook, or workbench to populate your library."}
             </p>
           </div>
         ) : (
@@ -399,7 +402,7 @@ export default function LibraryView({
               <section>
                 <div className="mb-3 flex items-center gap-2">
                   <LayoutGrid className="h-4 w-4 text-[var(--muted)]" />
-                  <h2 className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--muted)]">
+                  <h2 className="ds-eyebrow">
                     Workbenches
                   </h2>
                 </div>
@@ -409,7 +412,7 @@ export default function LibraryView({
                       key={wb.id}
                       type="button"
                       onClick={() => onOpenWorkbenchById(wb.id)}
-                      className="group flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+                      className="ds-card group flex flex-col justify-between p-4 text-left transition-colors"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -424,13 +427,17 @@ export default function LibraryView({
                       </div>
 
                       <div className="mt-3 flex items-center justify-between text-[11px] text-[var(--muted)]">
-                        <span>
-                          {wb.cards.length}{" "}
-                          {wb.cards.length === 1 ? "item" : "items"}
-                          {wb.strokes.length > 0
-                            ? ` · ${wb.strokes.length} sketches`
-                            : ""}
-                        </span>
+                        {showItemCounts ? (
+                          <span>
+                            {wb.cards.length}{" "}
+                            {wb.cards.length === 1 ? "item" : "items"}
+                            {wb.strokes.length > 0
+                              ? ` · ${wb.strokes.length} sketches`
+                              : ""}
+                          </span>
+                        ) : (
+                          <span>Workbench</span>
+                        )}
                         <span>
                           {formatRelativeTime(wb.updatedAt ?? wb.createdAt)}
                         </span>
@@ -460,7 +467,7 @@ export default function LibraryView({
                         key={note.id}
                         type="button"
                         onClick={() => onOpenNote(note)}
-                        className="group flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+                        className="ds-card group flex flex-col justify-between p-4 text-left transition-colors"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
@@ -511,7 +518,7 @@ export default function LibraryView({
                         key={note.id}
                         type="button"
                         onClick={() => onOpenNote(note)}
-                        className="group flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+                        className="ds-card group flex flex-col justify-between p-4 text-left transition-colors"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
@@ -657,9 +664,11 @@ export default function LibraryView({
                             {folder.name}
                           </span>
                         </div>
-                        <span className="shrink-0 text-xs text-[var(--muted)]">
-                          {count} {count === 1 ? "page" : "pages"}
-                        </span>
+                        {showItemCounts && (
+                          <span className="shrink-0 text-xs text-[var(--muted)]">
+                            {count} {count === 1 ? "page" : "pages"}
+                          </span>
+                        )}
                       </button>
                     );
                   })}

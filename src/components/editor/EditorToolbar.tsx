@@ -31,13 +31,13 @@ import EditorFontSize from "./EditorFontSize";
 import EditorColorPicker from "./EditorColorPicker";
 import EditorHighlightPicker from "./EditorHighlightPicker";
 import AlignmentSwitch from "./AlignmentSwitch";
-import EditorMoreMenu from "./EditorMoreMenu";
 import LinkEditPopover from "./LinkEditPopover";
 import { useSelectionFormatting } from "./useSelectionFormatting";
 
 interface EditorToolbarProps {
   editor: Editor;
   noteId?: string;
+  embedded?: boolean;
 }
 
 interface ToolbarButtonProps {
@@ -97,7 +97,7 @@ const emptySubscribe = () => () => {};
 
 export default function EditorToolbar({
   editor,
-  noteId,
+  embedded = false,
 }: EditorToolbarProps) {
   const formatting = useSelectionFormatting(editor);
 
@@ -256,33 +256,47 @@ export default function EditorToolbar({
 
   return (
     <div
-      className="smriti-toolbar-track relative z-30 w-full shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1.5 text-[var(--foreground)] backdrop-blur-md sm:px-4"
+      className={
+        embedded
+          ? "flex min-w-0 max-w-full items-center justify-center text-[var(--foreground)]"
+          : "smriti-toolbar-track relative z-30 w-full shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1.5 text-[var(--foreground)] backdrop-blur-md sm:px-4"
+      }
     >
-      <div className="smriti-mac-toolbar mx-auto flex w-full max-w-5xl items-center gap-0.5 overflow-x-auto">
-      {/* Undo / Redo */}
-      <ToolbarButton
-        title="Undo"
-        onClick={() => editor.chain().focus().undo().run()}
+      <div
+        className={
+          embedded
+            ? "flex min-w-0 max-w-full items-center justify-start @[520px]:justify-center gap-0.5 overflow-x-auto hide-scrollbar"
+            : "smriti-mac-toolbar mx-auto flex w-full max-w-5xl items-center gap-0.5 overflow-x-auto"
+        }
       >
-        <Undo2 size={16} />
-      </ToolbarButton>
+      {/* Undo / Redo (shown at wider container sizes; always available inside •••) */}
+      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center @[960px]:gap-0.5" : "flex items-center gap-0.5"}>
+        <ToolbarButton
+          title="Undo"
+          onClick={() => editor.chain().focus().undo().run()}
+        >
+          <Undo2 size={16} />
+        </ToolbarButton>
 
-      <ToolbarButton
-        title="Redo"
-        onClick={() => editor.chain().focus().redo().run()}
-      >
-        <Redo2 size={16} />
-      </ToolbarButton>
+        <ToolbarButton
+          title="Redo"
+          onClick={() => editor.chain().focus().redo().run()}
+        >
+          <Redo2 size={16} />
+        </ToolbarButton>
 
-      <Divider />
+        <Divider />
+      </div>
 
       {/* Font family / size */}
-      <EditorFontFamily editor={editor} formatting={formatting} />
-      <EditorFontSize editor={editor} formatting={formatting} />
+      <div className={embedded ? "hidden @[1140px]:flex @[1140px]:items-center @[1140px]:gap-0.5" : "flex items-center gap-0.5"}>
+        <EditorFontFamily editor={editor} formatting={formatting} />
+        <EditorFontSize editor={editor} formatting={formatting} />
 
-      <Divider />
+        <Divider />
+      </div>
 
-      {/* Basic formatting */}
+      {/* Core formatting */}
       <ToolbarButton
         title="Bold"
         active={formatting.bold}
@@ -299,37 +313,44 @@ export default function EditorToolbar({
         <Italic size={16} />
       </ToolbarButton>
 
-      <ToolbarButton
-        title="Underline"
-        active={formatting.underline}
-        onClick={() => editor.chain().focus().toggleUnderline().run()}
-      >
-        <Underline size={16} />
-      </ToolbarButton>
-
-      <ToolbarButton
-        title="Strikethrough"
-        active={formatting.strike}
-        onClick={() => editor.chain().focus().toggleStrike().run()}
-      >
-        <Strikethrough size={16} />
-      </ToolbarButton>
-
-      <span ref={linkButtonRef} className="inline-flex">
+      <div className={embedded ? "hidden @[780px]:flex @[780px]:items-center" : "flex items-center"}>
         <ToolbarButton
-          title="Insert Link (Ctrl+K)"
-          active={editor.isActive("link")}
-          onClick={handleOpenLinkPopover}
+          title="Underline"
+          active={formatting.underline}
+          onClick={() => editor.chain().focus().toggleUnderline().run()}
         >
-          <Link2 size={16} />
+          <Underline size={16} />
         </ToolbarButton>
-      </span>
+      </div>
 
-      <Divider />
+      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center" : "flex items-center"}>
+        <ToolbarButton
+          title="Strikethrough"
+          active={formatting.strike}
+          onClick={() => editor.chain().focus().toggleStrike().run()}
+        >
+          <Strikethrough size={16} />
+        </ToolbarButton>
+      </div>
+
+      <div className={embedded ? "hidden @[620px]:flex @[620px]:items-center" : "flex items-center"}>
+        <span ref={linkButtonRef} className="inline-flex">
+          <ToolbarButton
+            title="Insert Link (Ctrl+K)"
+            active={editor.isActive("link")}
+            onClick={handleOpenLinkPopover}
+          >
+            <Link2 size={16} />
+          </ToolbarButton>
+        </span>
+      </div>
 
       {/* Text color / highlight */}
-      <EditorColorPicker editor={editor} formatting={formatting} />
-      <EditorHighlightPicker editor={editor} formatting={formatting} />
+      <div className={embedded ? "hidden @[780px]:flex @[780px]:items-center" : "flex items-center"}>
+        <Divider />
+        <EditorColorPicker editor={editor} formatting={formatting} />
+        <EditorHighlightPicker editor={editor} formatting={formatting} />
+      </div>
 
       <Divider />
 
@@ -408,18 +429,14 @@ export default function EditorToolbar({
           document.body,
         )}
 
-      <Divider />
-
-      {/* Alignment */}
-      <AlignmentSwitch
-        editor={editor}
-        alignment={formatting.alignment}
-      />
-
-      <Divider />
-
-      {/* More options */}
-      <EditorMoreMenu editor={editor} noteId={noteId} />
+      {/* Alignment (shown at wider container sizes) */}
+      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center" : "flex items-center"}>
+        <Divider />
+        <AlignmentSwitch
+          editor={editor}
+          alignment={formatting.alignment}
+        />
+      </div>
       </div>
 
       <LinkEditPopover

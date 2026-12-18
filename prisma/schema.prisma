@@ -16,12 +16,17 @@ model User {
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
-  sessions    Session[]
-  accounts    Account[]
-  folders     Folder[]
-  notes       Note[]
-  stickyNotes StickyNote[]
-  assets      Asset[]
+  sessions          Session[]
+  accounts          Account[]
+  folders           Folder[]
+  notes             Note[]
+  stickyNotes       StickyNote[]
+  assets            Asset[]
+  collabMemberships    NoteCollaborator[]
+  folderMemberships    FolderCollaborator[]
+  sentInvites          ShareInvite[]        @relation("Inviter")
+  collabMessages       CollabMessage[]      @relation("MessageAuthor")
+  accessRequests       AccessRequest[]      @relation("AccessRequester")
 }
 
 model Session {
@@ -69,47 +74,251 @@ model Verification {
 }
 
 model Folder {
-  id              String    @id
+  id              String          @id
   userId          String
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   name            String
-  isTrashed       Boolean   @default(false)
+  isTrashed       Boolean         @default(false)
+  isPrivate       Boolean         @default(true)
+  sharePolicy     LinkSharePolicy @default(PRIVATE)
+  isPublic        Boolean         @default(false)
   createdAt       DateTime
   updatedAt       DateTime
-  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  serverUpdatedAt DateTime        @default(now()) @updatedAt
   deletedAt       DateTime?
 
-  notes Note[]
+  notes         Note[]
+  collaborators FolderCollaborator[]
 
   @@index([userId, serverUpdatedAt])
 }
 
+model FolderCollaborator {
+  id             String                     @id @default(cuid())
+  folderId       String
+  folder         Folder                     @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           CollaboratorRole           @default(EDITOR)
+  membershipType CollaboratorMembershipType @default(MEMBER)
+  invitedById    String?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  @@unique([folderId, userId])
+  @@index([userId, updatedAt])
+}
+
+enum CollaboratorRole {
+  OWNER
+  CO_OWNER
+  EDITOR
+  COMMENTER
+  VIEWER
+}
+
+enum CollaboratorMembershipType {
+  MEMBER
+  GUEST
+}
+
+enum AccessRequestStatus {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
+enum LinkSharePolicy {
+  PRIVATE
+  VIEW
+  COMMENT
+  EDIT
+}
+
+enum CollabAnchorType {
+  PAGE
+  BLOCK
+  TEXT_RANGE
+  CANVAS_CARD
+  CANVAS_POINT
+}
+
+enum CollabThreadStatus {
+  OPEN
+  RESOLVED
+}
+
 model Note {
-  id                  String    @id
+  id                  String          @id
   userId              String
-  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   folderId            String?
-  folder              Folder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  folder              Folder?         @relation(fields: [folderId], references: [id], onDelete: SetNull)
   parentId            String?
-  title               String    @default("")
-  content             String    @default("")
-  kind                String    @default("note")
+  title               String          @default("")
+  content             String          @default("")
+  kind                String          @default("note")
+  icon                String?
+  cover               String?
   sketchbookData      String?
-  isPinned            Boolean   @default(false)
-  isTrashed           Boolean   @default(false)
+  isPinned            Boolean         @default(false)
+  isTrashed           Boolean         @default(false)
   createdAt           DateTime
   updatedAt           DateTime
   lastOpenedAt        DateTime?
   trashedAt           DateTime?
   trashedWithFolderId String?
-  serverUpdatedAt     DateTime  @default(now()) @updatedAt
+  serverUpdatedAt     DateTime        @default(now()) @updatedAt
   deletedAt           DateTime?
+  sharePolicy           LinkSharePolicy    @default(PRIVATE)
+  shareTokenHash        String?            @unique
+  isPublic              Boolean            @default(false)
+  publicAllowComments   Boolean            @default(true)
+  publicAllowCopy       Boolean            @default(true)
+  publicSearchIndex     Boolean            @default(false)
+  publicExpiresAt       DateTime?
+  isLocked              Boolean            @default(false)
+  requireMemberApproval Boolean            @default(true)
+  lastEditedById        String?
+  lastChatAt            DateTime?
+  chatSeq               Int                @default(0)
+  collabVersion         Int                @default(1)
 
-  assets Asset[]
+  assets          Asset[]
+  collaborators   NoteCollaborator[]
+  shareInvites    ShareInvite[]
+  accessRequests  AccessRequest[]
+  collabDocState  CollabDocState?
+  collabUpdates   CollabUpdateLog[]
+  collabMessages  CollabMessage[]
+  collabAuditLogs CollabAuditLog[]
 
   @@index([userId, serverUpdatedAt])
   @@index([userId, folderId])
   @@index([userId, parentId])
+}
+
+model NoteCollaborator {
+  id             String                     @id @default(cuid())
+  noteId         String
+  note           Note                       @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           CollaboratorRole           @default(EDITOR)
+  membershipType CollaboratorMembershipType @default(GUEST)
+  invitedById    String?
+  canReshare     Boolean                    @default(false)
+  expiresAt      DateTime?
+  cursorColor    String?
+  lastSeenAt     DateTime?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  @@unique([noteId, userId])
+  @@index([userId, updatedAt])
+  @@index([noteId, role])
+}
+
+model ShareInvite {
+  id              String                     @id @default(cuid())
+  noteId          String
+  note            Note                       @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  email           String?
+  tokenHash       String                     @unique
+  role            CollaboratorRole           @default(EDITOR)
+  membershipType  CollaboratorMembershipType @default(GUEST)
+  requireApproval Boolean                    @default(false)
+  inviterId       String
+  inviter         User                       @relation("Inviter", fields: [inviterId], references: [id], onDelete: Cascade)
+  maxUses         Int                        @default(1)
+  usedCount       Int                        @default(0)
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  acceptedAt      DateTime?
+  acceptedById    String?
+  version         Int                        @default(1)
+  createdAt       DateTime                   @default(now())
+
+  @@index([noteId, revokedAt])
+  @@index([email])
+}
+
+model AccessRequest {
+  id                  String                     @id @default(cuid())
+  noteId              String
+  note                Note                       @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  requesterId         String
+  requester           User                       @relation("AccessRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  requestedRole       CollaboratorRole           @default(EDITOR)
+  requestedMembership CollaboratorMembershipType @default(MEMBER)
+  message             String?
+  status              AccessRequestStatus        @default(PENDING)
+  reviewedById        String?
+  reviewedAt          DateTime?
+  createdAt           DateTime                   @default(now())
+  updatedAt           DateTime                   @updatedAt
+
+  @@unique([noteId, requesterId])
+  @@index([noteId, status])
+}
+
+model CollabDocState {
+  noteId          String   @id
+  note            Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  yjsState        Bytes
+  stateVector     Bytes
+  snapshotVersion Int      @default(1)
+  updatedAt       DateTime @default(now()) @updatedAt
+}
+
+model CollabUpdateLog {
+  id        BigInt   @id @default(autoincrement())
+  noteId    String
+  note      Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  actorId   String?
+  update    Bytes
+  createdAt DateTime @default(now())
+
+  @@index([noteId, id])
+}
+
+model CollabMessage {
+  id               String             @id @default(cuid())
+  noteId           String
+  note             Note               @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  threadRootId     String?
+  authorId         String
+  author           User               @relation("MessageAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  body             String
+  anchorType       CollabAnchorType   @default(PAGE)
+  anchorData       Json?
+  mentions         String[]           @default([])
+  status           CollabThreadStatus @default(OPEN)
+  resolvedById     String?
+  resolvedAt       DateTime?
+  seq              Int
+  clientMutationId String
+  version          Int                @default(1)
+  editedAt         DateTime?
+  deletedAt        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@unique([noteId, authorId, clientMutationId])
+  @@index([noteId, seq])
+  @@index([noteId, threadRootId, createdAt])
+}
+
+model CollabAuditLog {
+  id        String   @id @default(cuid())
+  noteId    String
+  note      Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  actorId   String
+  action    String
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  @@index([noteId, createdAt])
 }
 
 model StickyNote {

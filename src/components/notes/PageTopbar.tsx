@@ -1,0 +1,768 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { Editor } from "@tiptap/react";
+import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
+import { useOptionalCollab } from "@/components/collab/CollabContext";
+import {
+  Bold,
+  Check,
+  CheckSquare,
+  Code,
+  Copy,
+  FilePlus2,
+  FileText,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  List,
+  ListOrdered,
+  Minus,
+  MoreHorizontal,
+  PanelTop,
+  PenTool,
+  Pilcrow,
+  Quote,
+  Redo2,
+  RemoveFormatting,
+  SlidersHorizontal,
+  Star,
+  Strikethrough,
+  Table2,
+  Trash2,
+  Underline,
+  Undo2,
+} from "lucide-react";
+
+import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
+import { NotionPagesMenu } from "@/components/notes/NotionPagesMenu";
+import EditorToolbar from "@/components/editor/EditorToolbar";
+import { useSmritiSettings } from "@/settings/SettingsProvider";
+import type {
+  EditorFontStyle,
+  OutlinePosition,
+  PageIndicatorPlacement,
+} from "@/settings/types";
+
+interface PageTopbarProps {
+  note: LocalNote;
+  notes: LocalNote[];
+  folders: LocalFolder[];
+  editor: Editor | null;
+  liveTitle: string;
+  onOpenNoteById?: (noteId: string) => void;
+  onCreateSubpage?: (
+    parentId: string,
+    title?: string,
+    options?: { openAfterCreate?: boolean; kind?: NoteKind },
+  ) => Promise<LocalNote | null>;
+  onTogglePin?: () => void;
+  onTrashNote?: () => void;
+}
+
+function formatEditedLabel(iso: string | undefined): string {
+  if (!iso) return "Edited recently";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "Edited recently";
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return "Edited just now";
+  if (diffMin < 60) return `Edited ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Edited ${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `Edited ${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+        checked ? "bg-[var(--accent)]" : "bg-[var(--border)]"
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+          checked ? "translate-x-4.5" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+}
+
+export default function PageTopbar({
+  note,
+  notes,
+  folders,
+  editor,
+  liveTitle,
+  onOpenNoteById,
+  onCreateSubpage,
+  onTogglePin,
+  onTrashNote,
+}: PageTopbarProps) {
+  const { settings, updateSetting } = useSmritiSettings();
+  const collab = useOptionalCollab();
+  const canCopyContents =
+    !collab?.isPublic || collab.publicAllowCopy || collab.canManageSharingDoc;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [menuPos, setMenuPos] = useState({ top: 48, left: 0 });
+  const [, setToolbarTick] = useState(0);
+
+  const dotsBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen || !editor) return;
+    const sync = () => setToolbarTick((t) => t + 1);
+    editor.on("selectionUpdate", sync);
+    editor.on("transaction", sync);
+    return () => {
+      editor.off("selectionUpdate", sync);
+      editor.off("transaction", sync);
+    };
+  }, [editor, menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        menuRef.current?.contains(target) ||
+        dotsBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMenuOpen(false);
+    };
+
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+
+    window.addEventListener("pointerdown", handleOutside, true);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutside, true);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [menuOpen]);
+
+  const openThreeDotsMenu = () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    const rect = dotsBtnRef.current?.getBoundingClientRect();
+    if (rect && typeof window !== "undefined") {
+      const menuW = 312;
+      setMenuPos({
+        top: Math.min(rect.bottom + 6, window.innerHeight - 240),
+        left: Math.max(
+          12,
+          Math.min(rect.right - menuW, window.innerWidth - menuW - 12),
+        ),
+      });
+    }
+    setMenuOpen(true);
+  };
+
+  const wordCount = (() => {
+    if (!menuOpen || !editor) return 0;
+    const trimmed = editor.getText().trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  })();
+
+  const handleCopyContent = async () => {
+    const text = [liveTitle.trim(), editor?.getText() ?? ""]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const toolBtn = (active = false) =>
+    `inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs transition-colors ${
+      active
+        ? "bg-[var(--active)] text-[var(--foreground)] font-semibold"
+        : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+    }`;
+
+  const segmentedBtn = (active: boolean) =>
+    `flex-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+      active
+        ? "bg-[var(--active)] text-[var(--foreground)] shadow-sm"
+        : "text-[var(--muted)] hover:text-[var(--foreground)]"
+    }`;
+
+  const displayTitle = liveTitle.trim() || "Untitled Page";
+
+  const showInlineTools = Boolean(editor && settings.topbarMode === "tools");
+
+  return (
+    <header
+      className={`@container relative z-30 h-[var(--topbar-height)] shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface)]/80 px-2.5 text-[var(--foreground)] backdrop-blur-md sm:px-4 ${
+        showInlineTools
+          ? "flex items-center justify-between gap-1.5 @[1080px]:grid @[1080px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+          : "flex items-center justify-between gap-2"
+      }`}
+    >
+      {/* Left: Page hierarchy (slash-separated hover/click Notion breadcrumb) */}
+      <div
+        className={`min-w-0 ${
+          showInlineTools
+            ? "max-w-[30%] shrink @[640px]:max-w-[36%] @[1080px]:max-w-full @[1080px]:justify-self-start"
+            : "flex-1"
+        }`}
+      >
+        {settings.pageIndicatorPlacement === "topbar" ? (
+          <NotionPagesMenu
+            currentNote={note}
+            notes={notes}
+            folders={folders}
+            compact
+            align="left"
+            onOpenNoteById={onOpenNoteById}
+            onCreateSubpage={onCreateSubpage}
+          />
+        ) : (
+          <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
+            {note.icon?.trim() ? (
+              <span className="shrink-0 text-sm leading-none">{note.icon}</span>
+            ) : (
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate text-[var(--foreground)]">
+              {displayTitle}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Center: Editor tools aligned cleanly in the middle of the topbar (hidden on very small containers to avoid overlap; full tools live in •••) */}
+      {showInlineTools && editor && (
+        <div
+          data-testid="topbar-inline-tools"
+          className="hidden @[460px]:flex min-w-0 flex-1 items-center justify-center overflow-hidden @[1080px]:justify-self-center"
+        >
+          <EditorToolbar editor={editor} noteId={note.id} embedded />
+        </div>
+      )}
+
+      {/* Right: Metadata, Pin, Quick Toolbar Toggle & 3-Dots Page/Tools Menu */}
+      <div className="flex shrink-0 items-center gap-1 md:justify-self-end">
+        <span
+          className={`hidden pr-1.5 text-[11px] text-[var(--muted)] ${
+            showInlineTools ? "2xl:inline" : "sm:inline"
+          }`}
+        >
+          {formatEditedLabel(note.updatedAt)}
+        </span>
+
+        <CollabPresenceBar compact={showInlineTools} />
+
+        {onTogglePin && (
+          <button
+            type="button"
+            onClick={onTogglePin}
+            title={note.isPinned ? "Unpin page" : "Pin page"}
+            aria-label={note.isPinned ? "Unpin page" : "Pin page"}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+              note.isPinned
+                ? "text-[var(--warning)] hover:bg-[var(--hover)]"
+                : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            <Star
+              className="h-3.5 w-3.5"
+              fill={note.isPinned ? "currentColor" : "none"}
+            />
+          </button>
+        )}
+
+        <button
+          ref={dotsBtnRef}
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={openThreeDotsMenu}
+          title={
+            settings.topbarMode === "clean"
+              ? "Editor tools, page layout & actions"
+              : "Page layout & options"
+          }
+          aria-label="Page tools and settings"
+          aria-expanded={menuOpen}
+          className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+            menuOpen
+              ? "bg-[var(--active)] text-[var(--foreground)]"
+              : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+          }`}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </div>
+
+      {menuOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: "fixed",
+              top: menuPos.top,
+              left: menuPos.left,
+              width: 312,
+              zIndex: 99999,
+            }}
+            className="ds-popover ds-popover-enter max-h-[82dvh] overflow-y-auto p-2"
+          >
+            {/* Tools inside 3-dots (always usable when clean mode is on, or quick access anytime) */}
+            {editor && (
+              <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+                <div className="mb-1.5 flex items-center justify-between px-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    Editor Tools
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSetting(
+                        "topbarMode",
+                        settings.topbarMode === "clean" ? "tools" : "clean",
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--hover)]"
+                  >
+                    <PanelTop className="h-3 w-3" />
+                    {settings.topbarMode === "clean"
+                      ? "Pin toolbar"
+                      : "Hide into 3 dots"}
+                  </button>
+                </div>
+
+                <div
+                  className="grid grid-cols-7 gap-0.5"
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  <button
+                    type="button"
+                    title="Undo"
+                    onClick={() => editor.chain().focus().undo().run()}
+                    className={toolBtn()}
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Redo"
+                    onClick={() => editor.chain().focus().redo().run()}
+                    className={toolBtn()}
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Paragraph"
+                    onClick={() => editor.chain().focus().setParagraph().run()}
+                    className={toolBtn(editor.isActive("paragraph"))}
+                  >
+                    <Pilcrow className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Heading 1"
+                    onClick={() =>
+                      editor.chain().focus().toggleHeading({ level: 1 }).run()
+                    }
+                    className={toolBtn(
+                      editor.isActive("heading", { level: 1 }),
+                    )}
+                  >
+                    <Heading1 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Heading 2"
+                    onClick={() =>
+                      editor.chain().focus().toggleHeading({ level: 2 }).run()
+                    }
+                    className={toolBtn(
+                      editor.isActive("heading", { level: 2 }),
+                    )}
+                  >
+                    <Heading2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Heading 3"
+                    onClick={() =>
+                      editor.chain().focus().toggleHeading({ level: 3 }).run()
+                    }
+                    className={toolBtn(
+                      editor.isActive("heading", { level: 3 }),
+                    )}
+                  >
+                    <Heading3 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Inline code"
+                    onClick={() => editor.chain().focus().toggleCode().run()}
+                    className={toolBtn(editor.isActive("code"))}
+                  >
+                    <Code className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    title="Bold"
+                    onClick={() => editor.chain().focus().toggleBold().run()}
+                    className={toolBtn(editor.isActive("bold"))}
+                  >
+                    <Bold className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Italic"
+                    onClick={() => editor.chain().focus().toggleItalic().run()}
+                    className={toolBtn(editor.isActive("italic"))}
+                  >
+                    <Italic className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Underline"
+                    onClick={() =>
+                      editor.chain().focus().toggleUnderline().run()
+                    }
+                    className={toolBtn(editor.isActive("underline"))}
+                  >
+                    <Underline className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Strikethrough"
+                    onClick={() => editor.chain().focus().toggleStrike().run()}
+                    className={toolBtn(editor.isActive("strike"))}
+                  >
+                    <Strikethrough className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Bullet list"
+                    onClick={() =>
+                      editor.chain().focus().toggleBulletList().run()
+                    }
+                    className={toolBtn(editor.isActive("bulletList"))}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Numbered list"
+                    onClick={() =>
+                      editor.chain().focus().toggleOrderedList().run()
+                    }
+                    className={toolBtn(editor.isActive("orderedList"))}
+                  >
+                    <ListOrdered className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Checklist"
+                    onClick={() =>
+                      editor.chain().focus().toggleTaskList().run()
+                    }
+                    className={toolBtn(editor.isActive("taskList"))}
+                  >
+                    <CheckSquare className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    title="Quote"
+                    onClick={() =>
+                      editor.chain().focus().toggleBlockquote().run()
+                    }
+                    className={toolBtn(editor.isActive("blockquote"))}
+                  >
+                    <Quote className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Divider"
+                    onClick={() =>
+                      editor.chain().focus().setHorizontalRule().run()
+                    }
+                    className={toolBtn()}
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Insert Table"
+                    onClick={() => {
+                      editor
+                        .chain()
+                        .focus()
+                        .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                        .run();
+                      setMenuOpen(false);
+                    }}
+                    className={toolBtn(editor.isActive("table"))}
+                  >
+                    <Table2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Drawing (Excalidraw)"
+                    onClick={() => {
+                      editor.chain().focus().setExcalidrawBlock().run();
+                      setMenuOpen(false);
+                    }}
+                    className={toolBtn()}
+                  >
+                    <PenTool className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Clear formatting"
+                    onClick={() =>
+                      editor
+                        .chain()
+                        .focus()
+                        .clearNodes()
+                        .unsetAllMarks()
+                        .run()
+                    }
+                    className={toolBtn()}
+                  >
+                    <RemoveFormatting className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Appearance & Layout (Notion-inspired) */}
+            <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+              <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Appearance & Layout
+              </div>
+
+              {/* Font style */}
+              <div className="mb-3 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "sans", label: "Default", cls: "font-sans" },
+                    { id: "serif", label: "Serif", cls: "font-serif" },
+                    { id: "mono", label: "Mono", cls: "font-mono" },
+                  ] as Array<{
+                    id: EditorFontStyle;
+                    label: string;
+                    cls: string;
+                  }>
+                ).map((font) => {
+                  const selected = settings.editorFont === font.id;
+                  return (
+                    <button
+                      key={font.id}
+                      type="button"
+                      onClick={() => updateSetting("editorFont", font.id)}
+                      className={`flex flex-col items-center justify-center rounded-lg border py-2 transition-colors ${
+                        selected
+                          ? "border-[var(--accent)] bg-[var(--active)] text-[var(--foreground)]"
+                          : "border-[var(--border)] text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      <span className={`text-base font-semibold ${font.cls}`}>
+                        Ag
+                      </span>
+                      <span className="mt-0.5 text-[10px]">{font.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Switches */}
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span>Small text</span>
+                  <ToggleSwitch
+                    label="Small text"
+                    checked={settings.smallText}
+                    onChange={(next) => updateSetting("smallText", next)}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Full width</span>
+                  <ToggleSwitch
+                    label="Full width"
+                    checked={settings.fullWidth}
+                    onChange={(next) => updateSetting("fullWidth", next)}
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Clean topbar</span>
+                  <ToggleSwitch
+                    label="Clean topbar"
+                    checked={settings.topbarMode === "clean"}
+                    onChange={(next) =>
+                      updateSetting("topbarMode", next ? "clean" : "tools")
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Page indicator placement */}
+              <div className="mt-3">
+                <div className="mb-1 text-[11px] text-[var(--muted)]">
+                  Page & subpages indicator
+                </div>
+                <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  {(
+                    [
+                      { id: "topbar", label: "Topbar" },
+                      { id: "page-left", label: "Left" },
+                      { id: "page-right", label: "Right" },
+                      { id: "hidden", label: "Off" },
+                    ] as Array<{ id: PageIndicatorPlacement; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateSetting("pageIndicatorPlacement", opt.id)
+                      }
+                      className={segmentedBtn(
+                        settings.pageIndicatorPlacement === opt.id,
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Outline minimap placement */}
+              <div className="mt-2.5">
+                <div className="mb-1 text-[11px] text-[var(--muted)]">
+                  Outline minimap
+                </div>
+                <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                  {(
+                    [
+                      { id: "right", label: "Right" },
+                      { id: "left", label: "Left" },
+                      { id: "hidden", label: "Off" },
+                    ] as Array<{ id: OutlinePosition; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateSetting("outlinePosition", opt.id)}
+                      className={segmentedBtn(
+                        settings.outlinePosition === opt.id,
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Page Actions */}
+            <div className="space-y-0.5 text-xs">
+              {canCopyContents && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyContent()}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  )}
+                  <span>{copied ? "Copied page contents" : "Copy page contents"}</span>
+                </button>
+              )}
+
+              {onCreateSubpage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void onCreateSubpage(note.id, "", {
+                      openAfterCreate: true,
+                      kind: "note",
+                    });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  <span>Add subpage</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  window.dispatchEvent(new CustomEvent("smriti:open-settings"));
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--muted)]" />
+                <span>All workspace settings…</span>
+              </button>
+
+              {onTrashNote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onTrashNote();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Move to Trash</span>
+                </button>
+              )}
+            </div>
+
+            <div className="mt-2 border-t border-[var(--border)] px-2.5 pt-2 text-[11px] text-[var(--muted)]">
+              <div className="flex items-center justify-between">
+                <span>{formatEditedLabel(note.updatedAt)}</span>
+                <span className="tabular-nums">{wordCount} words</span>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </header>
+  );
+}

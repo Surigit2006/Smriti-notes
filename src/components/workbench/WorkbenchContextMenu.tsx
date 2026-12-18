@@ -159,14 +159,23 @@ export function WorkbenchContextMenu({
       if (e.key === "Escape") onClose();
     };
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 2) return;
+      if (
+        e.button === 2 ||
+        (e.buttons & 2) !== 0 ||
+        (e.ctrlKey && e.button === 0)
+      ) {
+        return;
+      }
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown, true);
+    const rafId = window.requestAnimationFrame(() => {
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("pointerdown", onPointerDown, true);
+    });
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
@@ -687,12 +696,13 @@ export function WorkbenchContextMenu({
   return createPortal(
     <div
       ref={menuRef}
+      role="menu"
       style={isMobile ? undefined : { left: position.left, top: position.top }}
       onContextMenu={(e) => e.preventDefault()}
       className={
         isMobile
-          ? "fixed inset-x-3 bottom-3 z-[10050] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-2xl"
-          : "fixed z-[10050] w-64 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 p-1.5 shadow-2xl backdrop-blur-md"
+          ? "ds-popover ds-popover-enter fixed inset-x-3 bottom-3 z-[10050] p-2"
+          : "ds-popover ds-popover-enter fixed z-[10050] w-64 p-1.5"
       }
     >
       {body}

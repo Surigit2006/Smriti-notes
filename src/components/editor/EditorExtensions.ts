@@ -1,4 +1,7 @@
+import * as Y from "yjs";
 import StarterKit from "@tiptap/starter-kit";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Highlight from "@tiptap/extension-highlight";
 import TextAlign from "@tiptap/extension-text-align";
 import { TextStyleKit } from "@tiptap/extension-text-style";
@@ -141,21 +144,31 @@ const ColoredTableHeader = TableHeader.extend({
   },
 });
 
-export const editorExtensions = [
-  StarterKit.configure({
-    heading: {
-      levels: [1, 2, 3, 4, 5, 6],
-    },
+export interface TiptapCollabConfig {
+  ydoc: Y.Doc;
+  provider: { awareness: unknown; doc: Y.Doc };
+  user: { name: string; color: string };
+}
+
+export function createEditorExtensions(collab?: TiptapCollabConfig | null) {
+  return [
+    StarterKit.configure({
+      ...(collab ? { undoRedo: false } : {}),
+      heading: {
+        levels: [1, 2, 3, 4, 5, 6],
+      },
 
     bulletList: {
-      keepMarks: true,
+      keepMarks: false,
       keepAttributes: false,
     },
 
     orderedList: {
-      keepMarks: true,
+      keepMarks: false,
       keepAttributes: false,
     },
+
+    listItem: {},
 
     // Themed drop cursor for moving nodes around
     dropcursor: {
@@ -165,6 +178,9 @@ export const editorExtensions = [
 
     // Replaced by CopyableCodeBlock below
     codeBlock: false,
+
+    // Replaced by configured Link extension below
+    link: false,
   }),
 
   CopyableCodeBlock,
@@ -241,4 +257,32 @@ export const editorExtensions = [
   ExcalidrawBlock,
   PageLink,
   PageBlock,
-];
+  ...(collab
+    ? [
+        Collaboration.configure({
+          document: collab.ydoc,
+          field: "prosemirror",
+        }),
+        CollaborationCaret.configure({
+          provider: collab.provider,
+          user: collab.user,
+          render: (user) => {
+            const cursor = document.createElement("span");
+            cursor.classList.add("collaboration-carets__caret");
+            cursor.style.borderColor = String(user.color || "#2563eb");
+
+            const label = document.createElement("span");
+            label.classList.add("collaboration-carets__label");
+            label.style.backgroundColor = String(user.color || "#2563eb");
+            label.textContent = String(user.name || "Collaborator");
+
+            cursor.appendChild(label);
+            return cursor;
+          },
+        }),
+      ]
+    : []),
+  ];
+}
+
+export const editorExtensions = createEditorExtensions(null);

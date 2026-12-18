@@ -1,10 +1,12 @@
 "use client";
 
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ChevronLeft,
@@ -20,7 +22,7 @@ import {
 import type { LocalFolder, LocalNote } from "@/database/dexie";
 import { useIsMobile } from "@/hooks/useIsMobile";
 
-interface NoteContextMenuProps {
+interface NoteActionsMenuProps {
   note: LocalNote;
   x: number;
   y: number;
@@ -42,16 +44,15 @@ interface NoteContextMenuProps {
 
 const SCREEN_PADDING = 8;
 
-// Taller rows on phones (py-3), compact on desktop (md:py-2)
 const itemClass =
-  "flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] active:bg-[var(--active)] md:py-2";
+  "flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] active:bg-[var(--active)] md:py-2";
 
 const dangerClass =
-  "flex w-full items-center gap-3 rounded-lg px-3 py-3 text-sm text-red-500 transition-colors hover:bg-[color-mix(in_srgb,#ef4444_14%,transparent)] active:bg-[color-mix(in_srgb,#ef4444_22%,transparent)] md:py-2";
+  "flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] active:bg-[var(--danger-soft)] md:py-2";
 
 const iconClass = "shrink-0 text-[var(--muted)]";
 
-export default function NoteContextMenu({
+export default function NoteActionsMenu({
   note,
   x,
   y,
@@ -64,18 +65,44 @@ export default function NoteContextMenu({
   onDeletePermanently,
   folders = [],
   onMoveToFolder,
-}: NoteContextMenuProps) {
+}: NoteActionsMenuProps) {
   const isMobile = useIsMobile();
   const [view, setView] = useState<"main" | "move">("main");
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: x, top: y });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        e.button === 2 ||
+        (e.buttons & 2) !== 0 ||
+        (e.ctrlKey && e.button === 0)
+      ) {
+        return;
+      }
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const rafId = window.requestAnimationFrame(() => {
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("pointerdown", onPointerDown, true);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [onClose]);
 
   function run(action: () => void) {
     action();
     onClose();
   }
 
-  // Desktop only: measure the menu and keep it on screen
   useLayoutEffect(() => {
     if (isMobile) return;
 
@@ -116,7 +143,7 @@ export default function NoteContextMenu({
         className={itemClass}
       >
         <RotateCcw size={16} className={iconClass} />
-        <span>Restore note</span>
+        <span>Restore page</span>
       </button>
 
       <div className="my-1 border-t border-[var(--border)]" />
@@ -171,7 +198,7 @@ export default function NoteContextMenu({
 
       {collections.length === 0 && (
         <p className="px-3 py-2 text-xs text-[var(--muted)]">
-          No collections yet. Create one from the sidebar first.
+          No collections yet.
         </p>
       )}
     </>
@@ -205,7 +232,7 @@ export default function NoteContextMenu({
         className={itemClass}
       >
         <Pin size={16} className={iconClass} />
-        <span>{note.isPinned ? "Unpin note" : "Pin note"}</span>
+        <span>{note.isPinned ? "Unpin page" : "Pin page"}</span>
       </button>
 
       {onMoveToFolder && (
@@ -233,23 +260,20 @@ export default function NoteContextMenu({
     </>
   );
 
-  /* Phones: bottom sheet */
   if (isMobile) {
-    return (
+    return createPortal(
       <div
         className="fixed inset-0 z-[9999]"
         onClick={(event) => {
           event.stopPropagation();
           onClose();
         }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-        }}
       >
-        <div className="absolute inset-0 bg-black/50" />
+        <div className="absolute inset-0 bg-[var(--scrim)]" />
 
         <div
+          ref={menuRef}
+          role="menu"
           className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] p-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] text-[var(--foreground)] shadow-2xl"
           onClick={(event) => event.stopPropagation()}
         >
@@ -261,27 +285,26 @@ export default function NoteContextMenu({
 
           {body}
         </div>
-      </div>
+      </div>,
+      document.body,
     );
   }
 
-  /* Desktop: floating menu at the cursor */
-  return (
+  return createPortal(
     <div
       ref={menuRef}
-      className="fixed z-[9999] w-56 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--foreground)] shadow-2xl"
+      role="menu"
+      onContextMenu={(e) => e.preventDefault()}
+      className="ds-popover ds-popover-enter fixed z-[9999] w-60 overflow-y-auto p-1.5"
       style={{
         left: position.left,
         top: position.top,
         maxHeight: `calc(100vh - ${SCREEN_PADDING * 2}px)`,
       }}
       onClick={(event) => event.stopPropagation()}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
     >
       {body}
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -9,42 +9,50 @@ import React, {
 } from "react";
 import {
   ChevronRight,
-  Columns2,
   Download,
   FileText,
-  Folder,
-  Infinity as InfinityIcon,
   LayoutGrid,
+  MessageSquarePlus,
   Minus,
+  Pencil,
   PenTool,
   Plus,
   RotateCcw,
-  Rows3,
   Trash2,
 } from "lucide-react";
+import { useOptionalCollab } from "@/components/collab/CollabContext";
+import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
+import { RemoteCursorsOverlay } from "@/components/collab/RemoteCursorsOverlay";
+import {
+  applySketchbookDataToYDoc,
+  extractSketchbookDataFromYDoc,
+  patchDocMetaInYDoc,
+  readDocMetaFromYDoc,
+} from "@/lib/collab/crdtSchema";
 
 import type {
   LocalFolder,
   LocalNote,
-  NoteKind,
   SketchbookData,
-  SketchbookLayoutMode,
   SketchbookPaperTemplate,
-  SketchbookSheet,
+  WorkbenchCard,
   WorkbenchStroke,
 } from "@/database/dexie";
-import { saveLocalAsset } from "@/database/assets";
+import { saveLocalAsset, useLocalAssetUrl } from "@/database/assets";
+import { updateLocalNoteFromRemoteCollab } from "@/database/notes";
 import {
-  createSketchbookSheet,
   DEFAULT_SHEET_WIDTH,
-  getSheetRects,
   isSketchbookNote,
   isWorkbenchSketchbook,
   parseSketchbookData,
   serializeSketchbookData,
-  SHEET_GAP,
 } from "@/lib/sketchbookHelpers";
-import { SubpagesMenuButton } from "@/components/notes/SubpagesMenuButton";
+import { TwoFingerTapTracker } from "@/lib/touchGestures";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
+import {
+  deriveTitleFromSketchbook,
+  isUntitledPlaceholder,
+} from "@/lib/noteNaming";
 import {
   doesEraserSegmentHitStroke,
   getCombinedBounds,
@@ -57,7 +65,10 @@ import {
   SketchLayer,
   type ResizeHandle,
 } from "@/components/drawing/SketchLayer";
-import { PaperSheet } from "@/components/drawing/PaperSheet";
+import {
+  SketchbookContextMenu,
+  type SketchbookContextMenuTarget,
+} from "./SketchbookContextMenu";
 import {
   QUICK_INK_COLORS,
   SketchbookToolbar,
@@ -73,20 +84,104 @@ interface SketchbookEditorProps {
     changes: Partial<Omit<LocalNote, "id" | "createdAt">>,
   ) => void | Promise<void>;
   onOpenNoteById?: (noteId: string) => void;
-  onCreateSubpage?: (
-    parentId: string,
-    title?: string,
-    options?: { openAfterCreate?: boolean; kind?: NoteKind },
-  ) => Promise<LocalNote | null>;
-  onSwitchToWorkbenchMode?: (note: LocalNote) => void;
 }
 
 const TEMPLATES: Array<{ id: SketchbookPaperTemplate; label: string }> = [
-  { id: "blank", label: "Blank" },
-  { id: "ruled", label: "Ruled" },
   { id: "grid", label: "Grid" },
   { id: "dotted", label: "Dotted" },
+  { id: "ruled", label: "Ruled" },
+  { id: "blank", label: "Blank" },
 ];
+
+function getCanvasFormatBackground(
+  template: SketchbookPaperTemplate,
+  viewport: { x: number; y: number; zoom: number },
+): React.CSSProperties {
+  const z = Math.max(0.25, viewport.zoom);
+  switch (template) {
+    case "grid": {
+      const size = 28 * z;
+      return {
+        backgroundColor: "var(--surface)",
+        backgroundImage:
+          "linear-gradient(to right, color-mix(in srgb, var(--border) 60%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--border) 60%, transparent) 1px, transparent 1px)",
+        backgroundSize: `${size}px ${size}px`,
+        backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+      };
+    }
+    case "dotted": {
+      const size = 24 * z;
+      const dotRadius = Math.max(0.9, 1.25 * z);
+      return {
+        backgroundColor: "var(--surface)",
+        backgroundImage: `radial-gradient(circle, color-mix(in srgb, var(--muted) 48%, transparent) ${dotRadius}px, transparent ${dotRadius}px)`,
+        backgroundSize: `${size}px ${size}px`,
+        backgroundPosition: `${viewport.x + size / 2}px ${viewport.y + size / 2}px`,
+      };
+    }
+    case "ruled": {
+      const lineGap = 32 * z;
+      const lineStart = Math.max(1, lineGap - 1);
+      return {
+        backgroundColor: "var(--surface)",
+        backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${lineStart}px, color-mix(in srgb, var(--border) 68%, transparent) ${lineStart}px, color-mix(in srgb, var(--border) 68%, transparent) ${lineGap}px)`,
+        backgroundSize: `100% ${lineGap}px`,
+        backgroundPosition: `0px ${viewport.y}px`,
+      };
+    }
+    case "blank":
+    default:
+      return {
+        backgroundColor: "var(--surface)",
+      };
+  }
+}
+
+function CanvasImageItem({
+  card,
+  canEdit,
+  onDelete,
+}: {
+  card: WorkbenchCard;
+  canEdit: boolean;
+  onDelete: () => void;
+}) {
+  const { url } = useLocalAssetUrl(card.assetId || null);
+  if (!url) return null;
+
+  return (
+    <div
+      style={{
+        left: card.x,
+        top: card.y,
+        width: card.width,
+        height: card.height,
+      }}
+      className="group pointer-events-none absolute overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--background)] shadow-sm"
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt={card.title || "Sketchbook image"}
+        draggable={false}
+        className="h-full w-full object-contain select-none"
+      />
+      {canEdit && (
+        <button
+          type="button"
+          data-sketchbook-ui="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={onDelete}
+          title="Remove image"
+          aria-label="Remove image"
+          className="pointer-events-auto absolute right-2 top-2 rounded-lg bg-[var(--surface)]/90 p-1.5 text-red-500 opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover:opacity-100 hover:bg-red-500/10"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
 
 function isShapeTool(
   tool: SketchbookTool,
@@ -103,12 +198,17 @@ function isShapeTool(
 export default function SketchbookEditor({
   note,
   notes = [],
-  folders = [],
   onNoteChange,
   onOpenNoteById,
-  onCreateSubpage,
-  onSwitchToWorkbenchMode,
 }: SketchbookEditorProps) {
+  const settingsCtx = useOptionalSmritiSettings();
+  const collab = useOptionalCollab();
+  const collabClient = collab?.client ?? null;
+  const canEditDoc = collab?.canEditDoc ?? true;
+  const canCommentDoc = collab?.canCommentDoc ?? false;
+  const touchTwoFingerContextMenu =
+    settingsCtx?.settings.touchTwoFingerContextMenu ?? true;
+
   const initialData = useMemo(
     () => parseSketchbookData(note.sketchbookData, "notebook"),
     // Only recompute on note switch; local state owns edits afterwards.
@@ -116,15 +216,35 @@ export default function SketchbookEditor({
     [note.id],
   );
 
-  const [title, setTitle] = useState(note.title ?? "");
-  const [layoutMode, setLayoutMode] = useState<SketchbookLayoutMode>(
-    initialData.layoutMode,
+  const [title, setTitle] = useState(() =>
+    isUntitledPlaceholder(note.title) ? "" : (note.title ?? ""),
   );
-  const [sheets, setSheets] = useState<SketchbookSheet[]>(
-    initialData.sheets.length > 0
-      ? initialData.sheets
-      : [createSketchbookSheet("grid")],
+  const [canvasTemplate, setCanvasTemplate] = useState<SketchbookPaperTemplate>(
+    initialData.canvasTemplate ?? initialData.sheets[0]?.template ?? "grid",
   );
+  const [cards, setCards] = useState<WorkbenchCard[]>(() => {
+    const existing = Array.isArray(initialData.cards) ? initialData.cards : [];
+    const existingAssetIds = new Set(
+      existing.map((c) => c.assetId).filter(Boolean),
+    );
+    const legacySheetImages: WorkbenchCard[] = initialData.sheets
+      .filter(
+        (s) =>
+          Boolean(s.backgroundAssetId) &&
+          !existingAssetIds.has(s.backgroundAssetId),
+      )
+      .map((s, idx) => ({
+        id: `legacy_img_${s.id}`,
+        type: "image" as const,
+        x: 40,
+        y: 40 + idx * (s.height + 32),
+        width: s.width,
+        height: s.height,
+        title: `Image ${idx + 1}`,
+        assetId: s.backgroundAssetId!,
+      }));
+    return [...existing, ...legacySheetImages];
+  });
   const [strokes, setStrokes] = useState<WorkbenchStroke[]>(initialData.strokes);
   const [viewport, setViewport] = useState(initialData.viewport);
   const [undoStack, setUndoStack] = useState<WorkbenchStroke[][]>([]);
@@ -136,9 +256,6 @@ export default function SketchbookEditor({
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [crispShapes, setCrispShapes] = useState(false);
   const [stylusOnly, setStylusOnly] = useState(false);
-  const [activeSheetId, setActiveSheetId] = useState<string | null>(
-    initialData.sheets[0]?.id ?? null,
-  );
 
   const [activeStroke, setActiveStroke] = useState<WorkbenchStroke | null>(null);
   const [lassoPath, setLassoPath] = useState<Point[] | null>(null);
@@ -148,21 +265,35 @@ export default function SketchbookEditor({
   );
   const [spacePressed, setSpacePressed] = useState(false);
   const [editingText, setEditingText] = useState<{
+    id?: string;
     x: number;
     y: number;
     value: string;
+    color?: string;
+    fontSize?: number;
+  } | null>(null);
+  const [clipboardStroke, setClipboardStroke] =
+    useState<WorkbenchStroke | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    target: SketchbookContextMenuTarget;
+    x: number;
+    y: number;
   } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const didAutoCenterRef = useRef(false);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const viewportRef = useRef(viewport);
+  const twoFingerTapRef = useRef(new TwoFingerTapTracker());
   const strokesRef = useRef(strokes);
-  const sheetsRef = useRef(sheets);
-  const layoutModeRef = useRef(layoutMode);
-  const titleRef = useRef(title);
+  const cardsRef = useRef(cards);
+  const canvasTemplateRef = useRef(canvasTemplate);
+  const titleRef = useRef(
+    isUntitledPlaceholder(note.title) ? "" : (note.title ?? ""),
+  );
+  const manualTitleRef = useRef(!isUntitledPlaceholder(note.title));
   const onNoteChangeRef = useRef(onNoteChange);
 
   useEffect(() => {
@@ -172,11 +303,11 @@ export default function SketchbookEditor({
     strokesRef.current = strokes;
   }, [strokes]);
   useEffect(() => {
-    sheetsRef.current = sheets;
-  }, [sheets]);
+    cardsRef.current = cards;
+  }, [cards]);
   useEffect(() => {
-    layoutModeRef.current = layoutMode;
-  }, [layoutMode]);
+    canvasTemplateRef.current = canvasTemplate;
+  }, [canvasTemplate]);
   useEffect(() => {
     titleRef.current = title;
   }, [title]);
@@ -212,8 +343,10 @@ export default function SketchbookEditor({
       ...baseDataRef.current,
       version: 1,
       mode: "notebook",
-      layoutMode: layoutModeRef.current,
-      sheets: sheetsRef.current,
+      layoutMode: "infinite",
+      canvasTemplate: canvasTemplateRef.current,
+      sheets: [],
+      cards: cardsRef.current,
       strokes: strokesRef.current,
       viewport: viewportRef.current,
     };
@@ -228,12 +361,35 @@ export default function SketchbookEditor({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    const serialized = buildSerializedData();
+    let finalTitle = titleRef.current;
+    if (!manualTitleRef.current && isUntitledPlaceholder(finalTitle)) {
+      const derived = deriveTitleFromSketchbook(
+        serialized,
+        "notebook",
+        note.createdAt,
+      );
+      if (derived) {
+        finalTitle = derived;
+        titleRef.current = derived;
+        setTitle(derived);
+      }
+    }
     void onNoteChangeRef.current(note.id, {
-      title: titleRef.current,
+      title: finalTitle,
       kind: "sketchbook",
-      sketchbookData: buildSerializedData(),
+      sketchbookData: serialized,
     });
-  }, [buildSerializedData, note.id]);
+    if (collabClient && canEditDoc) {
+      const parsedNext = parseSketchbookData(serialized, "notebook");
+      applySketchbookDataToYDoc(collabClient.ydoc, parsedNext, "local");
+      patchDocMetaInYDoc(collabClient.ydoc, { title: finalTitle }, "local");
+      collabClient.setProjectedFields({
+        title: finalTitle,
+        sketchbookData: serialized,
+      });
+    }
+  }, [buildSerializedData, note.createdAt, note.id, collabClient, canEditDoc]);
 
   const scheduleSave = useCallback(() => {
     pendingSaveRef.current = true;
@@ -251,30 +407,6 @@ export default function SketchbookEditor({
     };
   }, [flushSave]);
 
-  // Center initial sheet horizontally on first mount if viewport was untouched
-  useEffect(() => {
-    if (didAutoCenterRef.current) return;
-    didAutoCenterRef.current = true;
-    const el = canvasRef.current;
-    if (!el) return;
-    const vp = initialData.viewport;
-    if (vp.x === 0 && vp.y === 0 && vp.zoom === 1 && layoutMode !== "infinite") {
-      const rect = el.getBoundingClientRect();
-      const totalWidth =
-        layoutMode === "two-column" && sheets.length > 1
-          ? DEFAULT_SHEET_WIDTH * 2 + SHEET_GAP
-          : DEFAULT_SHEET_WIDTH;
-      const fitZoom = Math.min(
-        1,
-        Math.max(0.35, (rect.width - 48) / Math.max(400, totalWidth)),
-      );
-      const centeredX = (rect.width - totalWidth * fitZoom) / 2;
-      const nextVp = { x: centeredX, y: 24, zoom: fitZoom };
-      viewportRef.current = nextVp;
-      setViewport(nextVp);
-    }
-  }, [initialData.viewport, layoutMode, sheets.length]);
-
   const applyViewport = useCallback(
     (nextVp: { x: number; y: number; zoom: number }) => {
       viewportRef.current = nextVp;
@@ -284,8 +416,117 @@ export default function SketchbookEditor({
     [scheduleSave],
   );
 
+  const collabSketchBootstrappedRef = useRef<string | null>(null);
+
+  // Sync Sketchbook strokes/cards/template/title via Yjs CRDT when collaborating
+  useEffect(() => {
+    if (!collabClient || !collab?.collabReady) return;
+    const ydoc = collabClient.ydoc;
+
+    if (collabSketchBootstrappedRef.current !== note.id) {
+      collabSketchBootstrappedRef.current = note.id;
+      const yStrokes = ydoc.getMap("sketch-strokes");
+      const yCards = ydoc.getMap("sketch-cards");
+      if (
+        !collab.hadServerCrdtState &&
+        yStrokes.size === 0 &&
+        yCards.size === 0
+      ) {
+        const currentLocal = parseSketchbookData(buildSerializedData(), "notebook");
+        applySketchbookDataToYDoc(ydoc, currentLocal, "local-bootstrap");
+        patchDocMetaInYDoc(
+          ydoc,
+          { title: titleRef.current || note.title },
+          "local-bootstrap",
+        );
+        void collabClient.bootstrapServerOnce({
+          title: titleRef.current || note.title,
+          sketchbookData: serializeSketchbookData(currentLocal),
+        });
+      } else if (yStrokes.size > 0 || yCards.size > 0) {
+        const extracted = extractSketchbookDataFromYDoc(
+          ydoc,
+          viewportRef.current,
+          "notebook",
+        );
+        strokesRef.current = extracted.strokes;
+        cardsRef.current = extracted.cards;
+        setStrokes(extracted.strokes);
+        setCards(extracted.cards);
+        if (extracted.canvasTemplate) {
+          canvasTemplateRef.current = extracted.canvasTemplate;
+          setCanvasTemplate(extracted.canvasTemplate);
+        }
+        const meta = readDocMetaFromYDoc(ydoc);
+        if (meta.title !== undefined && meta.title !== titleRef.current) {
+          titleRef.current = meta.title;
+          manualTitleRef.current = meta.title.trim().length > 0;
+          setTitle(meta.title);
+        }
+      }
+    }
+
+    const handleAfterTx = (tx: unknown) => {
+      const origin = (tx as { origin?: unknown })?.origin;
+      if (origin !== "remote") return;
+      const extracted = extractSketchbookDataFromYDoc(
+        ydoc,
+        viewportRef.current,
+        "notebook",
+      );
+      strokesRef.current = extracted.strokes;
+      cardsRef.current = extracted.cards;
+      setStrokes(extracted.strokes);
+      setCards(extracted.cards);
+      if (extracted.canvasTemplate) {
+        canvasTemplateRef.current = extracted.canvasTemplate;
+        setCanvasTemplate(extracted.canvasTemplate);
+      }
+      const meta = readDocMetaFromYDoc(ydoc);
+      if (meta.title !== undefined && meta.title !== titleRef.current) {
+        titleRef.current = meta.title;
+        manualTitleRef.current = meta.title.trim().length > 0;
+        setTitle(meta.title);
+      }
+      void updateLocalNoteFromRemoteCollab(note.id, {
+        ...(meta.title !== undefined ? { title: meta.title } : {}),
+        sketchbookData: serializeSketchbookData(extracted),
+      });
+    };
+
+    ydoc.on("afterTransaction", handleAfterTx);
+    return () => {
+      ydoc.off("afterTransaction", handleAfterTx);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collabClient, collab?.collabReady, collab?.hadServerCrdtState, note.id]);
+
+  // Register anchor jump handler to pan canvas smoothly to commented coordinates
+  useEffect(() => {
+    if (!collab) return;
+    collab.registerAnchorJumpHandler((_anchorType, anchorData) => {
+      if (
+        typeof anchorData.worldX !== "number" ||
+        typeof anchorData.worldY !== "number"
+      ) {
+        return;
+      }
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const width = rect?.width ?? 800;
+      const height = rect?.height ?? 600;
+      const z = viewportRef.current.zoom;
+      applyViewport({
+        x: Math.round(width / 2 - anchorData.worldX * z),
+        y: Math.round(height / 2 - anchorData.worldY * z),
+        zoom: z,
+      });
+    });
+    return () => collab.registerAnchorJumpHandler(null);
+  }, [collab, applyViewport]);
+
   const commitStrokes = useCallback(
     (nextStrokes: WorkbenchStroke[], recordHistory = true) => {
+      if (!canEditDoc) return;
       if (recordHistory) {
         setUndoStack((prev) => [...prev.slice(-49), strokesRef.current]);
         setRedoStack([]);
@@ -294,7 +535,7 @@ export default function SketchbookEditor({
       setStrokes(nextStrokes);
       scheduleSave();
     },
-    [scheduleSave],
+    [scheduleSave, canEditDoc],
   );
 
   const handleUndo = useCallback(() => {
@@ -385,9 +626,66 @@ export default function SketchbookEditor({
     midY: number;
   } | null>(null);
 
+  const beginEditTextStroke = useCallback((stroke: WorkbenchStroke) => {
+    if (stroke.tool !== "text") return;
+    setEditingText({
+      id: stroke.id,
+      x: stroke.x ?? 0,
+      y: stroke.y ?? 0,
+      value: stroke.text ?? "",
+      color: stroke.color,
+      fontSize: stroke.fontSize,
+    });
+  }, []);
+
+  const findStrokeAtPoint = useCallback(
+    (pt: Point, onlyText = false): WorkbenchStroke | null => {
+      const tolerance = 10 / Math.max(0.25, viewportRef.current.zoom);
+      for (let i = strokesRef.current.length - 1; i >= 0; i--) {
+        const s = strokesRef.current[i];
+        if (onlyText && s.tool !== "text") continue;
+        if (
+          s.tool === "text" ||
+          s.tool === "rect" ||
+          s.tool === "diamond" ||
+          s.tool === "ellipse"
+        ) {
+          const b = getStrokeBounds(s);
+          if (
+            pt.x >= b.x - 6 &&
+            pt.x <= b.x + b.width + 6 &&
+            pt.y >= b.y - 6 &&
+            pt.y <= b.y + b.height + 6
+          ) {
+            return s;
+          }
+        }
+        if (doesEraserSegmentHitStroke(pt, pt, s, tolerance)) {
+          return s;
+        }
+      }
+      return null;
+    },
+    [],
+  );
+
   const commitTextAnnotation = useCallback(() => {
     if (!editingText) return;
     const trimmed = editingText.value.trim();
+
+    if (editingText.id) {
+      if (trimmed) {
+        const next = strokesRef.current.map((s) =>
+          s.id === editingText.id ? { ...s, text: trimmed } : s,
+        );
+        commitStrokes(next);
+      } else {
+        commitStrokes(strokesRef.current.filter((s) => s.id !== editingText.id));
+      }
+      setEditingText(null);
+      return;
+    }
+
     if (trimmed) {
       const created: WorkbenchStroke = {
         id: crypto.randomUUID(),
@@ -550,6 +848,45 @@ export default function SketchbookEditor({
     return () => el.removeEventListener("wheel", onWheel);
   }, [applyViewport, zoomAtPoint]);
 
+  const openContextMenuAtClientPos = (clientX: number, clientY: number) => {
+    const pt = screenToWorld(clientX, clientY);
+    const hitStroke = findStrokeAtPoint(pt, false);
+    if (hitStroke) {
+      setSelectedStrokeId(hitStroke.id);
+      setSelectedStrokeIds(new Set([hitStroke.id]));
+      setContextMenu({
+        target: { kind: "stroke", stroke: hitStroke },
+        x: clientX,
+        y: clientY,
+      });
+      return;
+    }
+    const hitImage = [...cardsRef.current]
+      .reverse()
+      .find(
+        (c) =>
+          c.type === "image" &&
+          c.assetId &&
+          pt.x >= c.x &&
+          pt.x <= c.x + c.width &&
+          pt.y >= c.y &&
+          pt.y <= c.y + c.height,
+      );
+    if (hitImage) {
+      setContextMenu({
+        target: { kind: "image", card: hitImage },
+        x: clientX,
+        y: clientY,
+      });
+      return;
+    }
+    setContextMenu({
+      target: { kind: "canvas", worldX: pt.x, worldY: pt.y },
+      x: clientX,
+      y: clientY,
+    });
+  };
+
   const handleCanvasPointerDownCapture = (
     e: React.PointerEvent<HTMLDivElement>,
   ) => {
@@ -557,6 +894,7 @@ export default function SketchbookEditor({
     if ((e.target as HTMLElement | null)?.closest("[data-sketchbook-ui]")) {
       return;
     }
+    twoFingerTapRef.current.onPointerDown(e.pointerId, e.clientX, e.clientY);
     activeTouchPointersRef.current.set(e.pointerId, {
       x: e.clientX,
       y: e.clientY,
@@ -584,6 +922,7 @@ export default function SketchbookEditor({
     ) {
       return;
     }
+    twoFingerTapRef.current.onPointerMove(e.pointerId, e.clientX, e.clientY);
     activeTouchPointersRef.current.set(e.pointerId, {
       x: e.clientX,
       y: e.clientY,
@@ -626,6 +965,22 @@ export default function SketchbookEditor({
     if (activeTouchPointersRef.current.size < 2) {
       pinchStateRef.current = null;
     }
+    const tapMidpoint = twoFingerTapRef.current.onPointerUp(e.pointerId);
+    if (tapMidpoint && touchTwoFingerContextMenu) {
+      e.stopPropagation();
+      openContextMenuAtClientPos(tapMidpoint.x, tapMidpoint.y);
+    }
+  };
+
+  const handleCanvasPointerCancelCapture = (
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (e.pointerType !== "touch") return;
+    activeTouchPointersRef.current.delete(e.pointerId);
+    if (activeTouchPointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    twoFingerTapRef.current.onPointerCancel(e.pointerId);
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -655,22 +1010,11 @@ export default function SketchbookEditor({
       return;
     }
 
-    const pt = screenToWorld(e.clientX, e.clientY);
-
-    // Activate whichever paper sheet the pointer is inside
-    if (layoutModeRef.current !== "infinite") {
-      const rects = getSheetRects(sheetsRef.current, layoutModeRef.current);
-      const hitSheet = rects.find(
-        (r) =>
-          pt.x >= r.x &&
-          pt.x <= r.x + r.sheet.width &&
-          pt.y >= r.y &&
-          pt.y <= r.y + r.sheet.height,
-      );
-      if (hitSheet) {
-        setActiveSheetId(hitSheet.sheet.id);
-      }
+    if (!canEditDoc) {
+      return;
     }
+
+    const pt = screenToWorld(e.clientX, e.clientY);
 
     if (tool === "select") {
       setSelectedStrokeId(null);
@@ -701,7 +1045,12 @@ export default function SketchbookEditor({
 
     if (tool === "text") {
       e.preventDefault();
-      setEditingText({ x: pt.x, y: pt.y, value: "" });
+      const existingText = findStrokeAtPoint(pt, true);
+      if (existingText) {
+        beginEditTextStroke(existingText);
+      } else {
+        setEditingText({ x: pt.x, y: pt.y, value: "" });
+      }
       return;
     }
 
@@ -794,21 +1143,11 @@ export default function SketchbookEditor({
     }
 
     const pt = screenToWorld(e.clientX, e.clientY);
-
-    // Activate whichever paper sheet the pointer is inside
-    if (layoutModeRef.current !== "infinite") {
-      const rects = getSheetRects(sheetsRef.current, layoutModeRef.current);
-      const hitSheet = rects.find(
-        (r) =>
-          pt.x >= r.x &&
-          pt.x <= r.x + r.sheet.width &&
-          pt.y >= r.y &&
-          pt.y <= r.y + r.sheet.height,
-      );
-      if (hitSheet) {
-        setActiveSheetId(hitSheet.sheet.id);
-      }
-    }
+    collabClient?.sendPresenceHeartbeat({
+      surface: "sketchbook",
+      cursor: { x: Math.round(pt.x), y: Math.round(pt.y) },
+      tool,
+    });
 
     if (tool === "eraser" && eraserLastPtRef.current) {
       const prevPt = eraserLastPtRef.current;
@@ -942,41 +1281,9 @@ export default function SketchbookEditor({
     [selectedStrokeIds],
   );
 
-  const handleLayoutModeChange = (nextMode: SketchbookLayoutMode) => {
-    layoutModeRef.current = nextMode;
-    setLayoutMode(nextMode);
-    if (nextMode !== "infinite" && sheetsRef.current.length === 0) {
-      const initialSheet = [createSketchbookSheet("grid")];
-      sheetsRef.current = initialSheet;
-      setSheets(initialSheet);
-      setActiveSheetId(initialSheet[0].id);
-    }
-    scheduleSave();
-  };
-
-  const handleAddSheet = (template?: SketchbookPaperTemplate) => {
-    const lastTemplate =
-      template ?? sheets[sheets.length - 1]?.template ?? "grid";
-    const created = createSketchbookSheet(lastTemplate);
-    const next = [...sheets, created];
-    sheetsRef.current = next;
-    setSheets(next);
-    setActiveSheetId(created.id);
-    if (layoutMode === "infinite") {
-      layoutModeRef.current = "vertical";
-      setLayoutMode("vertical");
-    }
-    scheduleSave();
-  };
-
   const handleTemplateChange = (template: SketchbookPaperTemplate) => {
-    const targetId = activeSheetId ?? sheets[0]?.id;
-    if (!targetId) return;
-    const next = sheets.map((s) =>
-      s.id === targetId ? { ...s, template } : s,
-    );
-    sheetsRef.current = next;
-    setSheets(next);
+    canvasTemplateRef.current = template;
+    setCanvasTemplate(template);
     scheduleSave();
   };
 
@@ -987,17 +1294,39 @@ export default function SketchbookEditor({
       file.type || "image/png",
       file.name,
     );
-    const created = createSketchbookSheet("blank", {
-      backgroundAssetId: asset.id,
-    });
-    const next = [...sheetsRef.current, created];
-    sheetsRef.current = next;
-    setSheets(next);
-    setActiveSheetId(created.id);
-    if (layoutMode === "infinite") {
-      layoutModeRef.current = "vertical";
-      setLayoutMode("vertical");
-    }
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const vp = viewportRef.current;
+    const centerX = rect
+      ? (rect.width / 2 - vp.x) / vp.zoom
+      : 200;
+    const centerY = rect
+      ? (rect.height / 2 - vp.y) / vp.zoom
+      : 200;
+    const width = 360;
+    const height = 260;
+
+    const imageCard: WorkbenchCard = {
+      id: crypto.randomUUID(),
+      type: "image",
+      x: centerX - width / 2,
+      y: centerY - height / 2,
+      width,
+      height,
+      title: file.name || "Image",
+      assetId: asset.id,
+      mime: file.type || "image/png",
+    };
+
+    const nextCards = [...cardsRef.current, imageCard];
+    cardsRef.current = nextCards;
+    setCards(nextCards);
+    scheduleSave();
+  };
+
+  const handleDeleteImageCard = (cardId: string) => {
+    const nextCards = cardsRef.current.filter((c) => c.id !== cardId);
+    cardsRef.current = nextCards;
+    setCards(nextCards);
     scheduleSave();
   };
 
@@ -1044,14 +1373,6 @@ export default function SketchbookEditor({
     commitStrokes(next);
   };
 
-  const sheetRects = useMemo(
-    () => getSheetRects(sheets, layoutMode),
-    [sheets, layoutMode],
-  );
-
-  const activeSheet =
-    sheets.find((s) => s.id === activeSheetId) ?? sheets[0] ?? null;
-
   const breadcrumbs = useMemo(() => {
     const noteMap = new Map(notes.map((n) => [n.id, n]));
     const chain: LocalNote[] = [];
@@ -1067,23 +1388,20 @@ export default function SketchbookEditor({
     return chain;
   }, [note.id, note.parentId, notes]);
 
-  const currentFolder = useMemo(() => {
-    if (!note.folderId) return null;
-    return folders.find((f) => f.id === note.folderId && !f.isTrashed) ?? null;
-  }, [note.folderId, folders]);
-
-  const addButtonPos = useMemo(() => {
-    if (layoutMode === "infinite" || sheetRects.length === 0) return null;
-    const maxY = Math.max(
-      ...sheetRects.map((r) => r.y + r.sheet.height),
-    );
-    const maxX = Math.max(...sheetRects.map((r) => r.x + r.sheet.width));
-    return { x: maxX / 2, y: maxY + 24 };
-  }, [layoutMode, sheetRects]);
+  const canvasFormatStyle = useMemo(
+    () => getCanvasFormatBackground(canvasTemplate, viewport),
+    [canvasTemplate, viewport],
+  );
 
   return (
     <section
       ref={containerRef}
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select")) return;
+        e.preventDefault();
+        openContextMenuAtClientPos(e.clientX, e.clientY);
+      }}
       className="relative flex h-full min-w-0 flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
     >
       {/* Top Document Header */}
@@ -1092,22 +1410,11 @@ export default function SketchbookEditor({
         className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/95 px-3 py-2 backdrop-blur-md sm:px-5"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          {(currentFolder || breadcrumbs.length > 0) && (
+          {breadcrumbs.length > 0 && (
             <nav
               aria-label="Page hierarchy"
               className="flex flex-wrap items-center gap-1 text-[11px] text-[var(--muted)]"
             >
-              {currentFolder && (
-                <>
-                  <span className="inline-flex items-center gap-1">
-                    <Folder className="h-3 w-3" />
-                    <span className="max-w-[120px] truncate">
-                      {currentFolder.name}
-                    </span>
-                  </span>
-                  <ChevronRight className="h-3 w-3 opacity-60" />
-                </>
-              )}
               {breadcrumbs.map((ancestor) => (
                 <span key={ancestor.id} className="inline-flex items-center gap-1">
                   <button
@@ -1140,124 +1447,88 @@ export default function SketchbookEditor({
           <div className="flex items-center gap-2">
             <PenTool className="h-4 w-4 shrink-0 text-[var(--accent)]" />
             <input
+              ref={titleInputRef}
               type="text"
               value={title}
+              disabled={!canEditDoc}
               onChange={(e) => {
-                titleRef.current = e.target.value;
-                setTitle(e.target.value);
+                const next = e.target.value;
+                titleRef.current = next;
+                manualTitleRef.current = next.trim().length > 0;
+                setTitle(next);
                 scheduleSave();
               }}
-              placeholder="Untitled Sketchbook"
-              className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-[var(--foreground)] placeholder:text-[var(--muted)] focus:outline-none sm:text-base"
+              aria-label="Sketchbook title"
+              placeholder="Name this sketch..."
+              className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-[var(--foreground)] placeholder:text-[var(--muted)] hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:outline-none sm:text-base"
             />
+            <button
+              type="button"
+              title="Rename sketch"
+              aria-label="Rename sketch"
+              onClick={() => {
+                titleInputRef.current?.focus();
+                titleInputRef.current?.select();
+              }}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
-        {/* Sheet Layout, Template & Mode Controls */}
+        {/* Canvas Format, Collaborator Controls & Mode */}
         <div className="hide-scrollbar flex items-center gap-1.5 overflow-x-auto">
-          <SubpagesMenuButton
-            parentId={note.id}
-            notes={notes}
-            onOpenNoteById={onOpenNoteById}
-            onCreateSubpage={onCreateSubpage}
-          />
+          <CollabPresenceBar compact />
 
-          {/* Layout Switcher */}
-          <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+          {canCommentDoc && (
             <button
               type="button"
-              title="Single-column sheets"
-              onClick={() => handleLayoutModeChange("vertical")}
-              className={`rounded-md p-1 transition-colors ${
-                layoutMode === "vertical"
-                  ? "bg-[var(--active)] text-[var(--foreground)]"
-                  : "text-[var(--muted)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Rows3 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Two-column spread"
-              onClick={() => handleLayoutModeChange("two-column")}
-              className={`rounded-md p-1 transition-colors ${
-                layoutMode === "two-column"
-                  ? "bg-[var(--active)] text-[var(--foreground)]"
-                  : "text-[var(--muted)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Infinite canvas"
-              onClick={() => handleLayoutModeChange("infinite")}
-              className={`rounded-md p-1 transition-colors ${
-                layoutMode === "infinite"
-                  ? "bg-[var(--active)] text-[var(--foreground)]"
-                  : "text-[var(--muted)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <InfinityIcon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* Paper Template Selector */}
-          {layoutMode !== "infinite" && activeSheet && (
-            <select
-              value={activeSheet.template}
-              onChange={(e) =>
-                handleTemplateChange(e.target.value as SketchbookPaperTemplate)
+              data-testid="sketchbook-pin-comment-btn"
+              onClick={() =>
+                collab?.setRequestCanvasPinMode(!collab.requestCanvasPinMode)
               }
-              aria-label="Paper template"
-              className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)] focus:outline-none"
+              title="Pin a comment on this sketch"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                collab?.requestCanvasPinMode
+                  ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
+                  : "border-[var(--border)] bg-[var(--background)] text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              }`}
             >
-              {TEMPLATES.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  {tpl.label}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {layoutMode !== "infinite" && (
-            <button
-              type="button"
-              onClick={() => handleAddSheet()}
-              title="Add sheet"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium hover:bg-[var(--hover)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sheet</span>
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Pin</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleExportSvg}
-            title="Export as SVG"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+          {/* Canvas Format Selector */}
+          <select
+            value={canvasTemplate}
+            disabled={!canEditDoc}
+            onChange={(e) =>
+              handleTemplateChange(e.target.value as SketchbookPaperTemplate)
+            }
+            aria-label="Canvas format"
+            title="Canvas format"
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)] focus:outline-none"
           >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Export</span>
-          </button>
+            {TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                {tpl.label}
+              </option>
+            ))}
+          </select>
 
-          {onSwitchToWorkbenchMode && (
+          {(!collab?.isPublic ||
+            collab.publicAllowCopy ||
+            collab.canManageSharingDoc) && (
             <button
               type="button"
-              onClick={() => {
-                flushSave();
-                onSwitchToWorkbenchMode({
-                  ...note,
-                  title: titleRef.current,
-                  sketchbookData: buildSerializedData(),
-                });
-              }}
-              title="Convert / open this Sketchbook in Workbench spatial mode"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              onClick={handleExportSvg}
+              title="Export as SVG"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Workbench Mode</span>
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Export</span>
             </button>
           )}
         </div>
@@ -1307,12 +1578,25 @@ export default function SketchbookEditor({
         onPointerDownCapture={handleCanvasPointerDownCapture}
         onPointerMoveCapture={handleCanvasPointerMoveCapture}
         onPointerUpCapture={handleCanvasPointerEndCapture}
-        onPointerCancelCapture={handleCanvasPointerEndCapture}
+        onPointerCancelCapture={handleCanvasPointerCancelCapture}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
         onPointerCancel={handleCanvasPointerUp}
+        onDoubleClick={(e) => {
+          const pt = screenToWorld(e.clientX, e.clientY);
+          const hitText = findStrokeAtPoint(pt, true);
+          if (hitText) {
+            beginEditTextStroke(hitText);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openContextMenuAtClientPos(e.clientX, e.clientY);
+        }}
         style={{
+          ...canvasFormatStyle,
           cursor:
             tool === "pan" || spacePressed
               ? "grab"
@@ -1322,7 +1606,7 @@ export default function SketchbookEditor({
                   ? "default"
                   : "crosshair",
         }}
-        className="relative min-h-0 min-w-0 flex-1 touch-none overflow-hidden select-none bg-[color-mix(in_srgb,var(--foreground)_4%,var(--background))]"
+        className="relative min-h-0 min-w-0 flex-1 touch-none overflow-hidden select-none"
       >
         {/* World Transform Layer */}
         <div
@@ -1332,37 +1616,17 @@ export default function SketchbookEditor({
           }}
           className="absolute inset-0 overflow-visible"
         >
-          {/* Paper Sheets */}
-          {sheetRects.map(({ sheet, x, y, index }) => (
-            <PaperSheet
-              key={sheet.id}
-              sheet={sheet}
-              x={x}
-              y={y}
-              index={index}
-              isActive={activeSheet?.id === sheet.id}
-              onSelectSheet={() => setActiveSheetId(sheet.id)}
-            />
-          ))}
-
-          {/* Add Sheet Button below sheets */}
-          {addButtonPos && (
-            <button
-              type="button"
-              data-sketchbook-ui="true"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => handleAddSheet()}
-              style={{
-                left: addButtonPos.x,
-                top: addButtonPos.y,
-                transform: "translateX(-50%)",
-              }}
-              className="absolute inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border)] bg-[var(--surface)]/90 px-4 py-2 text-xs font-medium text-[var(--muted)] shadow-sm transition-colors hover:border-[var(--accent)] hover:text-[var(--foreground)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Page
-            </button>
-          )}
+          {/* Inserted Canvas Images */}
+          {cards
+            .filter((card) => card.type === "image" && card.assetId)
+            .map((card) => (
+              <CanvasImageItem
+                key={card.id}
+                card={card}
+                canEdit={tool === "select"}
+                onDelete={() => handleDeleteImageCard(card.id)}
+              />
+            ))}
 
           {/* Vector Ink & Shapes Layer */}
           <svg
@@ -1377,6 +1641,7 @@ export default function SketchbookEditor({
               selectedStrokeIds={selectedStrokeIds}
               lassoPath={lassoPath}
               tool={tool}
+              editingStrokeId={editingText?.id ?? null}
               onSelectStroke={(id) => {
                 setSelectedStrokeId(id);
                 setSelectedStrokeIds(id ? new Set([id]) : new Set());
@@ -1384,6 +1649,7 @@ export default function SketchbookEditor({
               onEraseStroke={(id) =>
                 commitStrokes(strokesRef.current.filter((s) => s.id !== id))
               }
+              onDoubleClickStroke={(stroke) => beginEditTextStroke(stroke)}
               onStartDragStroke={startDraggingStrokes}
               onStartResizeStroke={(e, stroke, handle) => {
                 resizeStrokeRef.current = {
@@ -1394,7 +1660,15 @@ export default function SketchbookEditor({
                   origStroke: stroke,
                 };
               }}
-              onStrokeContextMenu={() => {}}
+              onStrokeContextMenu={(e, stroke) => {
+                setSelectedStrokeId(stroke.id);
+                setSelectedStrokeIds(new Set([stroke.id]));
+                setContextMenu({
+                  target: { kind: "stroke", stroke },
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
             />
           </svg>
 
@@ -1419,10 +1693,11 @@ export default function SketchbookEditor({
               style={{
                 left: editingText.x,
                 top: editingText.y,
-                color: strokeColor,
+                color: editingText.color ?? strokeColor,
+                fontSize: editingText.fontSize ?? 18,
               }}
               placeholder="Type note..."
-              className="font-excalidraw-virgil absolute z-30 min-h-[36px] min-w-[140px] resize-none rounded-lg border border-[var(--accent)] bg-[var(--surface)]/95 px-2.5 py-1.5 text-base shadow-lg focus:outline-none"
+              className="font-excalidraw-virgil absolute z-30 min-h-[36px] min-w-[160px] resize-none rounded-lg border border-[var(--accent)] bg-[var(--surface)]/95 px-2.5 py-1.5 leading-snug shadow-lg focus:outline-none"
             />
           )}
         </div>
@@ -1506,7 +1781,103 @@ export default function SketchbookEditor({
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        <RemoteCursorsOverlay
+          viewport={viewport}
+          surface="sketchbook"
+          canvasRef={canvasRef}
+        />
       </div>
+
+      {contextMenu && (
+        <SketchbookContextMenu
+          target={contextMenu.target}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          template={canvasTemplate}
+          hasClipboard={Boolean(clipboardStroke)}
+          hasStrokes={strokes.length > 0}
+          isDark={isDark}
+          onClose={() => setContextMenu(null)}
+          onAddTextAt={(x, y) => {
+            setTool("text");
+            setEditingText({ x, y, value: "" });
+          }}
+          onInsertImage={() => imageInputRef.current?.click()}
+          onChangeTemplate={handleTemplateChange}
+          onPasteAt={(x, y) => {
+            if (!clipboardStroke) return;
+            const bounds = getStrokeBounds(clipboardStroke);
+            const moved = translateStroke(
+              clipboardStroke,
+              x - bounds.x,
+              y - bounds.y,
+            );
+            const pasted: WorkbenchStroke = {
+              ...moved,
+              id: crypto.randomUUID(),
+              seed: Math.floor(Math.random() * 100000),
+            };
+            commitStrokes([...strokesRef.current, pasted]);
+            setSelectedStrokeId(pasted.id);
+            setSelectedStrokeIds(new Set([pasted.id]));
+          }}
+          onExportSvg={handleExportSvg}
+          onResetView={() => applyViewport({ x: 0, y: 0, zoom: 1 })}
+          onClearCanvas={() => {
+            setSelectedStrokeId(null);
+            setSelectedStrokeIds(new Set());
+            commitStrokes([]);
+          }}
+          onEditTextStroke={beginEditTextStroke}
+          onCopyStroke={(stroke) => setClipboardStroke(stroke)}
+          onDuplicateStroke={(stroke) => {
+            const dup: WorkbenchStroke = {
+              ...translateStroke(stroke, 24, 24),
+              id: crypto.randomUUID(),
+              seed: Math.floor(Math.random() * 100000),
+            };
+            commitStrokes([...strokesRef.current, dup]);
+            setSelectedStrokeId(dup.id);
+            setSelectedStrokeIds(new Set([dup.id]));
+          }}
+          onRecolorStroke={(strokeId, color) => {
+            commitStrokes(
+              strokesRef.current.map((s) =>
+                s.id === strokeId ? { ...s, color } : s,
+              ),
+            );
+          }}
+          onBringStrokeToFront={(strokeId) => {
+            const target = strokesRef.current.find((s) => s.id === strokeId);
+            if (!target) return;
+            commitStrokes([
+              ...strokesRef.current.filter((s) => s.id !== strokeId),
+              target,
+            ]);
+          }}
+          onSendStrokeToBack={(strokeId) => {
+            const target = strokesRef.current.find((s) => s.id === strokeId);
+            if (!target) return;
+            commitStrokes([
+              target,
+              ...strokesRef.current.filter((s) => s.id !== strokeId),
+            ]);
+          }}
+          onDeleteStroke={(strokeId) => {
+            if (selectedStrokeId === strokeId) setSelectedStrokeId(null);
+            setSelectedStrokeIds((prev) => {
+              const next = new Set(prev);
+              next.delete(strokeId);
+              return next;
+            });
+            commitStrokes(
+              strokesRef.current.filter((s) => s.id !== strokeId),
+            );
+          }}
+          onDeleteImage={handleDeleteImageCard}
+        />
+      )}
     </section>
   );
 }

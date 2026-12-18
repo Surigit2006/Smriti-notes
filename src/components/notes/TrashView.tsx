@@ -12,10 +12,6 @@ interface TrashViewProps {
   onRestore: (note: LocalNote) => void;
   onDeletePermanently: (note: LocalNote) => void | Promise<void>;
   onEmptyTrash: () => void | Promise<void>;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLDivElement>,
-    note: LocalNote,
-  ) => void;
 }
 
 type DeleteDialog =
@@ -42,7 +38,6 @@ export default function TrashView({
   onRestore,
   onDeletePermanently,
   onEmptyTrash,
-  onContextMenu,
 }: TrashViewProps) {
   const [search, setSearch] = useState("");
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialog>(null);
@@ -132,13 +127,13 @@ export default function TrashView({
   return (
     <section className="flex h-full min-h-0 flex-col bg-[var(--background)] text-[var(--foreground)]">
       {/* Header */}
-      <header className="shrink-0 border-b border-[var(--border)] px-4 py-5 sm:px-8 sm:py-6">
-        <div className="flex items-center justify-between gap-4">
+      <header className="shrink-0 border-b border-[var(--border)] px-5 py-5 sm:px-8 sm:py-6">
+        <div className="mx-auto flex max-w-[var(--dashboard-measure)] items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Trash2 size={19} className="text-[var(--muted)]" />
 
-              <h2 className="text-xl font-semibold">Trash</h2>
+              <h2 className="ds-display text-xl">Trash</h2>
             </div>
 
             <p className="mt-1 text-sm text-[var(--muted)]">
@@ -159,7 +154,7 @@ export default function TrashView({
             type="button"
             disabled={notes.length === 0}
             onClick={() => setDeleteDialog({ type: "all" })}
-            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm font-medium text-red-500 transition hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--danger)] transition hover:bg-[var(--danger-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)]/40 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Trash2 size={15} />
             <span className="hidden sm:inline">Empty Trash</span>
@@ -168,7 +163,7 @@ export default function TrashView({
       </header>
 
       {/* Notes */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-8 sm:py-7">
         {filteredNotes.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="text-center">
@@ -183,17 +178,16 @@ export default function TrashView({
 
               <p className="mt-1 text-xs text-[var(--muted)]">
                 {search
-                  ? "Try a different search."
-                  : "Notes moved to Trash will appear here."}
+                  ? "Try a different keyword."
+                  : "Deleted pages stay here until permanently removed."}
               </p>
             </div>
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl space-y-2">
+          <div className="mx-auto max-w-[var(--dashboard-measure)] space-y-2">
             {filteredNotes.map((note) => (
               <div
                 key={note.id}
-                onContextMenu={(event) => onContextMenu(event, note)}
                 className="group flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-3 transition hover:bg-[var(--hover)] hover:shadow-sm sm:gap-4 sm:px-4"
               >
                 <div className="min-w-0 flex-1">
@@ -206,7 +200,7 @@ export default function TrashView({
                   </p>
                 </div>
 
-                <div className="hidden shrink-0 text-xs text-[var(--muted)] md:block">
+                <div className="hidden shrink-0 text-xs tabular-nums text-[var(--muted)] md:block">
                   {note.trashedAt
                     ? new Date(note.trashedAt).toLocaleDateString()
                     : ""}
@@ -228,7 +222,7 @@ export default function TrashView({
                     title="Delete permanently"
                     aria-label={`Delete permanently ${note.title || "Untitled Note"}`}
                     onClick={() => setDeleteDialog({ type: "single", note })}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   >
                     <Trash2 size={16} />
                   </button>
@@ -240,8 +234,8 @@ export default function TrashView({
       </div>
 
       {/* Search */}
-      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--background)] px-4 py-4 sm:px-8">
-        <div className="mx-auto max-w-4xl">
+      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--background)] px-5 py-4 sm:px-8">
+        <div className="mx-auto max-w-[var(--dashboard-measure)]">
           <div className="relative">
             <Search
               size={17}
@@ -302,7 +296,7 @@ export default function TrashView({
             </button>
 
             <div className="flex flex-col items-center px-6 pb-6 pt-8 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500/10 text-red-500 ring-8 ring-red-500/5">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--danger-soft)] text-[var(--danger)]">
                 <AlertTriangle size={26} />
               </div>
 
@@ -378,7 +372,7 @@ export default function TrashView({
                     isDeleting || (isEmptyingTrash && notes.length === 0)
                   }
                   onClick={confirmDelete}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--danger)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)]/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isDeleting ? (
                     <>

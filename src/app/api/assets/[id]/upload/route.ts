@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
 import { getPrisma } from "@/lib/db/prisma";
+import { canEdit, resolveEffectiveRole } from "@/lib/collab/permissions";
 import { buildAssetStorageKey } from "@/lib/storage/r2";
 
 const MAX_DB_ASSET_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -30,8 +31,8 @@ export async function PUT(
 
   const prisma = getPrisma();
   const note = await prisma.note.findFirst({
-    where: { id: noteId, userId: user.id, deletedAt: null },
-    select: { id: true },
+    where: { id: noteId, deletedAt: null },
+    select: { id: true, userId: true },
   });
 
   if (!note) {
@@ -39,6 +40,13 @@ export async function PUT(
       { error: "Parent note not found in cloud database yet." },
       { status: 409 },
     );
+  }
+
+  if (note.userId !== user.id) {
+    const access = await resolveEffectiveRole(prisma, noteId, user.id);
+    if (!canEdit(access.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
   }
 
   const buffer = await request.arrayBuffer();

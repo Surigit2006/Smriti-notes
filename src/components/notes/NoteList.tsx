@@ -1,7 +1,7 @@
 "use client";
 
 import type React from "react";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 import type { LocalNote } from "@/database/dexie";
 import NoteCard from "./NoteCard";
@@ -11,8 +11,8 @@ interface NoteListProps {
   allNotes?: LocalNote[];
   selectedNoteId: string | null;
   onSelectNote: (note: LocalNote) => void;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLButtonElement>,
+  onOpenNoteMenu: (
+    event: React.MouseEvent<HTMLElement>,
     note: LocalNote,
   ) => void;
   onCreateSubpage?: (parentId: string) => void;
@@ -40,9 +40,10 @@ const emptySubscribe = () => () => {};
 
 export default function NoteList({
   notes,
+  allNotes,
   selectedNoteId,
   onSelectNote,
-  onContextMenu,
+  onOpenNoteMenu,
   onMoveNoteToFolder,
   className,
   emptyMessage,
@@ -52,6 +53,16 @@ export default function NoteList({
     () => !window.matchMedia("(hover: none)").matches,
     () => false,
   );
+
+  const subpageCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    const source = allNotes ?? notes;
+    for (const item of source) {
+      if (!item || item.isTrashed || !item.parentId) continue;
+      counts.set(item.parentId, (counts.get(item.parentId) ?? 0) + 1);
+    }
+    return counts;
+  }, [allNotes, notes]);
 
   if (notes.length === 0) {
     if (emptyMessage === null) return null;
@@ -85,9 +96,10 @@ export default function NoteList({
           >
             <NoteCard
               note={note}
+              subpageCount={subpageCounts.get(note.id) ?? 0}
               selected={selectedNoteId === note.id}
               onClick={() => onSelectNote(note)}
-              onContextMenu={onContextMenu}
+              onOpenMenu={onOpenNoteMenu}
             />
           </div>
         );

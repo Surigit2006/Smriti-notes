@@ -2,7 +2,7 @@
 
 import React, { useMemo } from "react";
 import rough from "roughjs";
-import { ArrowUpRight, X } from "lucide-react";
+import { ArrowUpRight, MessageSquarePlus, X } from "lucide-react";
 
 import type {
   StickyColor,
@@ -103,6 +103,7 @@ interface ExcalidrawStickyCardProps {
   onUpdateCard: (id: string, changes: Partial<WorkbenchCard>) => void;
   onRemoveCard: (id: string) => void;
   onStartConnect: (cardId: string) => void;
+  onCommentCard?: (card: WorkbenchCard) => void;
   onResizePointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
 }
 
@@ -116,6 +117,7 @@ export function ExcalidrawStickyCard({
   onUpdateCard,
   onRemoveCard,
   onStartConnect,
+  onCommentCard,
   onResizePointerDown,
 }: ExcalidrawStickyCardProps) {
   const palette =
@@ -237,6 +239,20 @@ export function ExcalidrawStickyCard({
           >
             {fontSize}
           </button>
+
+          {onCommentCard && (
+            <button
+              type="button"
+              title="Comment on card"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCommentCard(card);
+              }}
+              className="rounded p-1 text-[var(--muted)] hover:bg-black/10 hover:text-[var(--accent)] dark:hover:bg-white/10"
+            >
+              <MessageSquarePlus className="h-3 w-3" />
+            </button>
+          )}
 
           <button
             type="button"

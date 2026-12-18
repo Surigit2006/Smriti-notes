@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import type { Editor } from "@tiptap/react";
+import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 
 interface NoteOutlineMinimapProps {
   editor: Editor;
@@ -45,6 +46,8 @@ export default function NoteOutlineMinimap({
   editor,
   scrollContainerRef,
 }: NoteOutlineMinimapProps) {
+  const settingsCtx = useOptionalSmritiSettings();
+  const outlinePosition = settingsCtx?.settings.outlinePosition ?? "right";
   const [items, setItems] = useState<HeadingItem[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -113,7 +116,9 @@ export default function NoteOutlineMinimap({
     };
   }, [editor, scrollContainerRef, computeHeadingsAndActive]);
 
-  if (items.length === 0) return null;
+  if (items.length === 0 || outlinePosition === "hidden") return null;
+
+  const isLeft = outlinePosition === "left";
 
   const handleJumpToHeading = (item: HeadingItem, index: number) => {
     setActiveIndex(index);
@@ -141,14 +146,20 @@ export default function NoteOutlineMinimap({
     <div
       onMouseEnter={() => setExpanded(true)}
       onMouseLeave={() => setExpanded(false)}
-      className="pointer-events-auto absolute right-3.5 top-1/2 z-30 hidden -translate-y-1/2 md:flex items-center"
+      className={`pointer-events-auto absolute top-1/2 z-30 hidden -translate-y-1/2 items-center md:flex ${
+        isLeft ? "left-3.5 flex-row-reverse" : "right-3.5"
+      }`}
       aria-label="Document outline"
     >
       {/* Expanded floating Table of Contents on hover */}
       {expanded && (
-        <div className="mr-2.5 w-60 max-h-[60vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 p-2 text-[var(--foreground)] shadow-2xl backdrop-blur-md animate-in fade-in-50 zoom-in-95 duration-100">
+        <div
+          className={`ds-popover ds-popover-enter w-60 max-h-[60vh] overflow-y-auto p-2 ${
+            isLeft ? "ml-2.5" : "mr-2.5"
+          }`}
+        >
           <div className="px-2 pb-1.5 pt-0.5">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">
+            <span className="ds-eyebrow">
               Outline
             </span>
           </div>
@@ -179,7 +190,11 @@ export default function NoteOutlineMinimap({
       )}
 
       {/* Compact Minimap Tick Bars */}
-      <div className="flex flex-col items-end gap-2 rounded-lg py-2 px-1">
+      <div
+        className={`flex flex-col gap-2 rounded-lg px-1 py-2 ${
+          isLeft ? "items-start" : "items-end"
+        }`}
+      >
         {items.map((item, idx) => {
           const isCurrent = idx === activeIndex;
 

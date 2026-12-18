@@ -1,6 +1,15 @@
 @import "tailwindcss";
 @import "prosemirror-view/style/prosemirror.css";
 
+@theme inline {
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  --font-serif:
+    "Charter", "Iowan Old Style", "Palatino Linotype", Georgia, Cambria, serif;
+  --font-mono:
+    var(--font-jetbrains-mono), var(--font-geist-mono), ui-monospace,
+    SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 @font-face {
   font-family: "Virgil";
   src: url("/fonts/Virgil-Regular.woff2") format("woff2");
@@ -38,8 +47,178 @@
   
 
   --code-font:
-    var(--font-geist-mono), "JetBrains Mono", "Fira Code", ui-monospace,
-    SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    var(--font-jetbrains-mono), var(--font-geist-mono), "Fira Code",
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Swiss Studio Structural Layout Scale */
+  --sidebar-width: 268px;
+  --sidebar-rail-width: 60px;
+  --topbar-height: 44px;
+  --page-measure: 760px;
+  --dashboard-measure: 1024px;
+
+  /* Semantic Color Fallbacks */
+  --surface-elevated: color-mix(in srgb, var(--surface, #fff) 94%, var(--foreground, #292524));
+  --surface-subtle: color-mix(in srgb, var(--foreground, #292524) 4%, transparent);
+  --border-subtle: color-mix(in srgb, var(--border, #e5e5e5) 65%, transparent);
+  --border-strong: color-mix(in srgb, var(--foreground, #292524) 22%, var(--border, #e5e5e5));
+  --accent-soft: color-mix(in srgb, var(--accent, #4f46e5) 13%, transparent);
+  --scrim: rgba(15, 23, 42, 0.36);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --warning: #d97706;
+  --success: #059669;
+
+  /* Swiss Studio Radius & Elevation Tiers */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-popover:
+    0 12px 32px -8px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground, #292524) 6%, transparent);
+  --shadow-modal:
+    0 24px 64px -12px rgba(0, 0, 0, 0.34),
+    0 4px 16px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground, #292524) 7%, transparent);
+
+  /* Swiss Studio Motion Curves */
+  --ease-studio: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+}
+
+@keyframes smriti-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes smriti-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes smriti-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ds-popover-enter {
+  animation: smriti-pop-in var(--duration-fast) var(--ease-studio);
+}
+
+.ds-modal-enter {
+  animation: smriti-modal-in var(--duration-normal) var(--ease-studio);
+}
+
+.ds-scrim-enter {
+  animation: smriti-fade-in var(--duration-fast) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-popover-enter,
+  .ds-modal-enter,
+  .ds-scrim-enter {
+    animation: none;
+  }
+}
+
+/* ========================================
+   Swiss Studio Surface Primitives
+   ======================================== */
+
+.ds-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  box-shadow: var(--smriti-shadow, var(--shadow-card));
+}
+
+.ds-card:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.ds-popover {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  color: var(--foreground);
+  box-shadow: var(--smriti-shadow, var(--shadow-popover));
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  backdrop-filter: blur(20px) saturate(1.35);
+}
+
+.ds-modal {
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--smriti-shadow, var(--shadow-modal));
+}
+
+:root[data-theme-mode="dark"] {
+  --scrim: rgba(0, 0, 0, 0.62);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --warning: #fbbf24;
+  --success: #34d399;
+}
+
+/* ========================================
+   Swiss Studio Typography Primitives
+   ======================================== */
+
+.ds-eyebrow {
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-display {
+  letter-spacing: -0.025em;
+  line-height: 1.16;
+  font-weight: 600;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.ds-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--code-font);
+  font-size: 0.625rem;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted);
+  padding: 0.2rem 0.375rem;
 }
 
 :root[data-theme-mode="dark"] {
@@ -172,27 +351,30 @@ html[data-transparent="true"] [role="menu"] {
 .ProseMirror h1,
 .smriti-editor-content h1 {
   margin: 1.5rem 0 0.75rem;
-  font-size: 2.25rem;
-  font-weight: 700;
-  line-height: 1.2;
+  font-size: 2.125rem;
+  font-weight: 650;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
 }
 
 .tiptap h2,
 .ProseMirror h2,
 .smriti-editor-content h2 {
   margin: 1.35rem 0 0.65rem;
-  font-size: 1.875rem;
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: 1.625rem;
+  font-weight: 650;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
 }
 
 .tiptap h3,
 .ProseMirror h3,
 .smriti-editor-content h3 {
   margin: 1.15rem 0 0.55rem;
-  font-size: 1.5rem;
-  font-weight: 650;
+  font-size: 1.3125rem;
+  font-weight: 600;
   line-height: 1.3;
+  letter-spacing: -0.015em;
 }
 
 .ProseMirror h4,
@@ -720,4 +902,37 @@ body {
   height: 128px;
   object-fit: cover;
   border-radius: 24%;
+}
+
+/* Collaborative Tiptap remote carets and selections (Notion-inspired subtle pill) */
+.collaboration-carets__caret {
+  position: relative;
+  border-left: 2px solid;
+  margin-left: -1px;
+  margin-right: -1px;
+  word-break: normal;
+  pointer-events: none;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.45em;
+  left: -2px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  user-select: none;
+  color: #ffffff;
+  padding: 2px 5px;
+  border-radius: 4px 4px 4px 0;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 20;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.collaboration-carets__selection {
+  pointer-events: none;
 }

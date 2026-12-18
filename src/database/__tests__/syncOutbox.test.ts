@@ -4,7 +4,11 @@ import { db } from "@/database/dexie";
 import {
   createLocalFolder,
   createLocalNote,
+  getNotesInFolder,
+  moveLocalNoteToFolder,
   permanentlyDeleteLocalNote,
+  restoreLocalFolderFromTrash,
+  trashLocalFolder,
   updateLocalNote,
 } from "@/database/notes";
 import { saveLocalAsset } from "@/database/assets";
@@ -263,5 +267,51 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     const savedAsset = await db.assets.get(asset.id);
     expect(savedAsset?.syncStatus).toBe("synced");
     expect(savedAsset?.storageKey).toBe(`db:users/u1/notes/${note.id}/${asset.id}`);
+  });
+
+  it("keeps subpages out of collections and cascades folder trash/restore", async () => {
+    const folder = await createLocalFolder("Projects");
+    const rootPage = await createLocalNote("Project Home", "<p>root</p>", folder.id);
+    // Even if folder.id is passed, subpages belong strictly to their parent page.
+    const childPage = await createLocalNote(
+      "Nested Child",
+      "<p>child</p>",
+      folder.id,
+      rootPage.id,
+    );
+    const grandchildPage = await createLocalNote(
+      "Deep Child",
+      "<p>grandchild</p>",
+      null,
+      childPage.id,
+    );
+
+    expect(rootPage.folderId).toBe(folder.id);
+    expect(childPage.parentId).toBe(rootPage.id);
+    expect(childPage.folderId).toBeNull();
+    expect(grandchildPage.folderId).toBeNull();
+
+    const folderNotes = await getNotesInFolder(folder.id);
+    expect(folderNotes.map((n) => n.id)).toEqual([rootPage.id]);
+
+    // Trashing the folder cascades to root pages and their nested subpages.
+    await trashLocalFolder(folder.id);
+    expect((await db.folders.get(folder.id))?.isTrashed).toBe(true);
+    expect((await db.notes.get(rootPage.id))?.isTrashed).toBe(true);
+    expect((await db.notes.get(childPage.id))?.isTrashed).toBe(true);
+    expect((await db.notes.get(grandchildPage.id))?.isTrashed).toBe(true);
+
+    // Restoring the folder restores root pages and nested subpages together.
+    await restoreLocalFolderFromTrash(folder.id);
+    expect((await db.folders.get(folder.id))?.isTrashed).toBe(false);
+    expect((await db.notes.get(rootPage.id))?.isTrashed).toBe(false);
+    expect((await db.notes.get(childPage.id))?.isTrashed).toBe(false);
+    expect((await db.notes.get(grandchildPage.id))?.isTrashed).toBe(false);
+
+    // Moving a subpage directly into a folder promotes it to a top-level page in that folder.
+    await moveLocalNoteToFolder(childPage.id, folder.id);
+    const promotedChild = await db.notes.get(childPage.id);
+    expect(promotedChild?.folderId).toBe(folder.id);
+    expect(promotedChild?.parentId).toBeNull();
   });
 });

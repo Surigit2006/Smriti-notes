@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
 import { getPrisma } from "@/lib/db/prisma";
+import { canRead, resolveEffectiveRole } from "@/lib/collab/permissions";
+import { parseShareTokenFromRequest } from "@/lib/collab/routeHelpers";
 import { createPresignedDownloadUrl, isR2Configured } from "@/lib/storage/r2";
 
 export async function GET(
@@ -8,7 +10,9 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   const user = await getAuthenticatedUser(request);
-  if (!user) {
+  const shareToken = parseShareTokenFromRequest(request);
+
+  if (!user && !shareToken) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -18,72 +22,75 @@ export async function GET(
 
   const prisma = getPrisma();
 
-  if (raw) {
-    const assetWithData = await prisma.asset.findFirst({
-      where: {
-        id,
-        userId: user.id,
-        deletedAt: null,
-      },
-      select: {
-        mime: true,
-        name: true,
-        data: true,
-      },
-    });
+  const assetMeta = await prisma.asset.findFirst({
+    where: { id, deletedAt: null },
+    select: {
+      id: true,
+      userId: true,
+      noteId: true,
+      storageKey: true,
+      mime: true,
+      name: true,
+      size: true,
+      ...(raw ? { data: true } : {}),
+    },
+  });
 
-    if (!assetWithData?.data) {
+  if (!assetMeta) {
+    return NextResponse.json({ error: "Asset not found." }, { status: 404 });
+  }
+
+  if (!user || assetMeta.userId !== user.id) {
+    const access = await resolveEffectiveRole(
+      prisma,
+      assetMeta.noteId,
+      user?.id ?? null,
+      shareToken,
+    );
+    if (!canRead(access.role)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  }
+
+  if (raw) {
+    const assetData = (assetMeta as { data?: Uint8Array | null }).data;
+    if (!assetData) {
       return NextResponse.json(
         { error: "Asset binary not found." },
         { status: 404 },
       );
     }
 
-    return new Response(new Uint8Array(assetWithData.data), {
+    return new Response(new Uint8Array(assetData), {
       status: 200,
       headers: {
-        "Content-Type": assetWithData.mime || "application/octet-stream",
-        "Content-Length": String(assetWithData.data.byteLength),
+        "Content-Type": assetMeta.mime || "application/octet-stream",
+        "Content-Length": String(assetData.byteLength),
         "Cache-Control": "private, max-age=3600",
       },
     });
   }
 
-  const asset = await prisma.asset.findFirst({
-    where: {
-      id,
-      userId: user.id,
-      deletedAt: null,
-    },
-    select: {
-      id: true,
-      storageKey: true,
-      mime: true,
-      name: true,
-      size: true,
-    },
-  });
-
-  if (!asset) {
-    return NextResponse.json({ error: "Asset not found." }, { status: 404 });
-  }
-
-  if (!asset.storageKey.startsWith("db:") && isR2Configured()) {
+  if (!assetMeta.storageKey.startsWith("db:") && isR2Configured()) {
     const downloadUrl = await createPresignedDownloadUrl({
-      key: asset.storageKey,
+      key: assetMeta.storageKey,
     });
     return NextResponse.json({
       downloadUrl,
-      mime: asset.mime,
-      name: asset.name,
-      size: asset.size,
+      mime: assetMeta.mime,
+      name: assetMeta.name,
+      size: assetMeta.size,
     });
   }
 
+  const shareQuery = shareToken
+    ? `&shareToken=${encodeURIComponent(shareToken)}`
+    : "";
+
   return NextResponse.json({
-    downloadUrl: `/api/assets/${encodeURIComponent(asset.id)}/download?raw=1`,
-    mime: asset.mime,
-    name: asset.name,
-    size: asset.size,
+    downloadUrl: `/api/assets/${encodeURIComponent(assetMeta.id)}/download?raw=1${shareQuery}`,
+    mime: assetMeta.mime,
+    name: assetMeta.name,
+    size: assetMeta.size,
   });
 }
