@@ -146,6 +146,14 @@ export function getBlockTypeLabel(node: ProseMirrorNode): string {
       return "Media";
     case "bookmarkCard":
       return "Bookmark";
+    case "calloutBlock":
+      return "Callout";
+    case "toggleBlock":
+      return "Toggle";
+    case "columnsBlock":
+      return "Columns";
+    case "tocBlock":
+      return "Table of Contents";
     case "pageBlock":
       return "Page";
     default:

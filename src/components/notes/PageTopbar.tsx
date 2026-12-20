@@ -6,19 +6,40 @@ import type { Editor } from "@tiptap/react";
 import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
 import { useOptionalCollab } from "@/components/collab/CollabContext";
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Ban,
   Bold,
+  Bookmark,
+  CalendarDays,
   Check,
   CheckSquare,
+  ChevronRightSquare,
   Code,
+  Code2,
+  Columns2,
   Copy,
   FilePlus2,
   FileText,
+  Film,
+  Heading,
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
   Italic,
+  Keyboard,
+  Link2,
   List,
   ListOrdered,
+  ListTree,
+  Merge,
+  MessageSquareQuote,
   Minus,
   MoreHorizontal,
   PanelTop,
@@ -28,8 +49,11 @@ import {
   Redo2,
   RemoveFormatting,
   SlidersHorizontal,
+  Split,
   Star,
   Strikethrough,
+  Subscript,
+  Superscript,
   Table2,
   Trash2,
   Underline,
@@ -39,6 +63,20 @@ import {
 import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
 import { NotionPagesMenu } from "@/components/notes/NotionPagesMenu";
 import EditorToolbar from "@/components/editor/EditorToolbar";
+import VideoInsertModal from "@/components/editor/VideoInsertModal";
+import BookmarkInsertModal from "@/components/editor/BookmarkInsertModal";
+import LinkEditPopover from "@/components/editor/LinkEditPopover";
+import { usePageNavigation } from "@/components/editor/PageNavigationContext";
+import {
+  TABLE_CELL_COLORS,
+  applyTableBackground,
+  insertBookmarkToEditor,
+  insertImageFileToEditor,
+  insertVideoFileToEditor,
+  insertVideoUrlToEditor,
+  subscribeEditorMediaAction,
+  type TableBgTarget,
+} from "@/components/editor/mediaAndTableActions";
 import { useSmritiSettings } from "@/settings/SettingsProvider";
 import type {
   EditorFontStyle,
@@ -118,22 +156,76 @@ export default function PageTopbar({
 }: PageTopbarProps) {
   const { settings, updateSetting } = useSmritiSettings();
   const collab = useOptionalCollab();
+  const { onOpenPagePicker } = usePageNavigation();
   const canCopyContents =
     !collab?.isPublic || collab.publicAllowCopy || collab.canManageSharingDoc;
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [menuPos, setMenuPos] = useState({ top: 48, left: 0 });
-  const [, setToolbarTick] = useState(0);
+  const [toolbarTick, setToolbarTick] = useState(0);
+  const [editorSnapshot, setEditorSnapshot] = useState({
+    words: 0,
+    chars: 0,
+    inTable: false,
+  });
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
+  const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
+  const [linkAnchorPos, setLinkAnchorPos] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const [tableBgTarget, setTableBgTarget] = useState<TableBgTarget>("cell");
 
   const dotsBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!menuOpen || !editor) return;
-    const sync = () => setToolbarTick((t) => t + 1);
+    return subscribeEditorMediaAction((action) => {
+      if (!editor || !editor.isEditable) return;
+      if (action === "insert-image") {
+        imageInputRef.current?.click();
+      } else if (action === "insert-video") {
+        setVideoModalOpen(true);
+      } else if (action === "insert-bookmark") {
+        setBookmarkModalOpen(true);
+      }
+    });
+  }, [editor]);
+
+  useEffect(() => {
+    if (!menuOpen || !editor || editor.isDestroyed) return;
+    let cancelled = false;
+    const sync = () => {
+      if (cancelled || editor.isDestroyed) return;
+      setToolbarTick((t) => t + 1);
+      const storageWords = editor.storage.characterCount?.words?.();
+      const storageChars = editor.storage.characterCount?.characters?.();
+      const words =
+        typeof storageWords === "number"
+          ? storageWords
+          : (() => {
+              const trimmed = editor.getText().trim();
+              return trimmed ? trimmed.split(/\s+/).length : 0;
+            })();
+      const chars =
+        typeof storageChars === "number"
+          ? storageChars
+          : editor.getText().length;
+      let activeTable = false;
+      try {
+        activeTable = editor.isActive("table");
+      } catch {
+        activeTable = false;
+      }
+      setEditorSnapshot({ words, chars, inTable: activeTable });
+    };
+    queueMicrotask(sync);
     editor.on("selectionUpdate", sync);
     editor.on("transaction", sync);
     return () => {
+      cancelled = true;
       editor.off("selectionUpdate", sync);
       editor.off("transaction", sync);
     };
@@ -170,9 +262,32 @@ export default function PageTopbar({
       setMenuOpen(false);
       return;
     }
+    if (editor && !editor.isDestroyed) {
+      const storageWords = editor.storage.characterCount?.words?.();
+      const storageChars = editor.storage.characterCount?.characters?.();
+      const words =
+        typeof storageWords === "number"
+          ? storageWords
+          : (() => {
+              const trimmed = editor.getText().trim();
+              return trimmed ? trimmed.split(/\s+/).length : 0;
+            })();
+      const chars =
+        typeof storageChars === "number"
+          ? storageChars
+          : editor.getText().length;
+      let activeTable = false;
+      try {
+        activeTable = editor.isActive("table");
+      } catch {
+        activeTable = false;
+      }
+      setEditorSnapshot({ words, chars, inTable: activeTable });
+      setToolbarTick((t) => t + 1);
+    }
     const rect = dotsBtnRef.current?.getBoundingClientRect();
     if (rect && typeof window !== "undefined") {
-      const menuW = 312;
+      const menuW = 324;
       setMenuPos({
         top: Math.min(rect.bottom + 6, window.innerHeight - 240),
         left: Math.max(
@@ -184,11 +299,20 @@ export default function PageTopbar({
     setMenuOpen(true);
   };
 
-  const wordCount = (() => {
-    if (!menuOpen || !editor) return 0;
-    const trimmed = editor.getText().trim();
-    return trimmed ? trimmed.split(/\s+/).length : 0;
-  })();
+  const wordCount = editorSnapshot.words;
+  const charCount = editorSnapshot.chars;
+  const readMinutes = Math.max(1, Math.ceil(wordCount / 200));
+  const inTable = editorSnapshot.inTable && toolbarTick >= 0;
+
+  const handleImageFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !editor) return;
+    await insertImageFileToEditor(editor, file, note.id);
+    e.target.value = "";
+    setMenuOpen(false);
+  };
 
   const handleCopyContent = async () => {
     const text = [liveTitle.trim(), editor?.getText() ?? ""]
@@ -333,235 +457,653 @@ export default function PageTopbar({
               position: "fixed",
               top: menuPos.top,
               left: menuPos.left,
-              width: 312,
+              width: 324,
               zIndex: 99999,
             }}
+            data-testid="topbar-three-dots-menu"
             className="ds-popover ds-popover-enter max-h-[82dvh] overflow-y-auto p-2"
           >
             {/* Tools inside 3-dots (always usable when clean mode is on, or quick access anytime) */}
             {editor && (
-              <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
-                <div className="mb-1.5 flex items-center justify-between px-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                    Editor Tools
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateSetting(
-                        "topbarMode",
-                        settings.topbarMode === "clean" ? "tools" : "clean",
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--hover)]"
+              <div className="mb-2 space-y-2">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+                  <div className="mb-1.5 flex items-center justify-between px-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                      Editor Tools
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSetting(
+                          "topbarMode",
+                          settings.topbarMode === "clean" ? "tools" : "clean",
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--hover)]"
+                    >
+                      <PanelTop className="h-3 w-3" />
+                      {settings.topbarMode === "clean"
+                        ? "Pin toolbar"
+                        : "Hide into 3 dots"}
+                    </button>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-7 gap-0.5"
+                    onMouseDown={(e) => e.preventDefault()}
                   >
-                    <PanelTop className="h-3 w-3" />
-                    {settings.topbarMode === "clean"
-                      ? "Pin toolbar"
-                      : "Hide into 3 dots"}
-                  </button>
+                    <button
+                      type="button"
+                      title="Undo"
+                      onClick={() => editor.chain().focus().undo().run()}
+                      className={toolBtn()}
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Redo"
+                      onClick={() => editor.chain().focus().redo().run()}
+                      className={toolBtn()}
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Paragraph"
+                      onClick={() => editor.chain().focus().setParagraph().run()}
+                      className={toolBtn(editor.isActive("paragraph"))}
+                    >
+                      <Pilcrow className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Heading 1"
+                      onClick={() =>
+                        editor.chain().focus().toggleHeading({ level: 1 }).run()
+                      }
+                      className={toolBtn(
+                        editor.isActive("heading", { level: 1 }),
+                      )}
+                    >
+                      <Heading1 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Heading 2"
+                      onClick={() =>
+                        editor.chain().focus().toggleHeading({ level: 2 }).run()
+                      }
+                      className={toolBtn(
+                        editor.isActive("heading", { level: 2 }),
+                      )}
+                    >
+                      <Heading2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Heading 3"
+                      onClick={() =>
+                        editor.chain().focus().toggleHeading({ level: 3 }).run()
+                      }
+                      className={toolBtn(
+                        editor.isActive("heading", { level: 3 }),
+                      )}
+                    >
+                      <Heading3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Inline code"
+                      onClick={() => editor.chain().focus().toggleCode().run()}
+                      className={toolBtn(editor.isActive("code"))}
+                    >
+                      <Code className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Bold"
+                      onClick={() => editor.chain().focus().toggleBold().run()}
+                      className={toolBtn(editor.isActive("bold"))}
+                    >
+                      <Bold className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Italic"
+                      onClick={() => editor.chain().focus().toggleItalic().run()}
+                      className={toolBtn(editor.isActive("italic"))}
+                    >
+                      <Italic className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Underline"
+                      onClick={() =>
+                        editor.chain().focus().toggleUnderline().run()
+                      }
+                      className={toolBtn(editor.isActive("underline"))}
+                    >
+                      <Underline className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Strikethrough"
+                      onClick={() => editor.chain().focus().toggleStrike().run()}
+                      className={toolBtn(editor.isActive("strike"))}
+                    >
+                      <Strikethrough className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Subscript"
+                      onClick={() =>
+                        editor.chain().focus().toggleSubscript().run()
+                      }
+                      className={toolBtn(editor.isActive("subscript"))}
+                    >
+                      <Subscript className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Superscript"
+                      onClick={() =>
+                        editor.chain().focus().toggleSuperscript().run()
+                      }
+                      className={toolBtn(editor.isActive("superscript"))}
+                    >
+                      <Superscript className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Keyboard shortcut (<kbd>)"
+                      onClick={() => editor.chain().focus().toggleKbd().run()}
+                      className={toolBtn(editor.isActive("kbd"))}
+                    >
+                      <Keyboard className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Bullet list"
+                      onClick={() =>
+                        editor.chain().focus().toggleBulletList().run()
+                      }
+                      className={toolBtn(editor.isActive("bulletList"))}
+                    >
+                      <List className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Numbered list"
+                      onClick={() =>
+                        editor.chain().focus().toggleOrderedList().run()
+                      }
+                      className={toolBtn(editor.isActive("orderedList"))}
+                    >
+                      <ListOrdered className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Checklist"
+                      onClick={() =>
+                        editor.chain().focus().toggleTaskList().run()
+                      }
+                      className={toolBtn(editor.isActive("taskList"))}
+                    >
+                      <CheckSquare className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Align left"
+                      onClick={() =>
+                        editor.chain().focus().setTextAlign("left").run()
+                      }
+                      className={toolBtn(
+                        editor.isActive({ textAlign: "left" }),
+                      )}
+                    >
+                      <AlignLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Align center"
+                      onClick={() =>
+                        editor.chain().focus().setTextAlign("center").run()
+                      }
+                      className={toolBtn(
+                        editor.isActive({ textAlign: "center" }),
+                      )}
+                    >
+                      <AlignCenter className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Align right"
+                      onClick={() =>
+                        editor.chain().focus().setTextAlign("right").run()
+                      }
+                      className={toolBtn(
+                        editor.isActive({ textAlign: "right" }),
+                      )}
+                    >
+                      <AlignRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Insert link"
+                      onClick={() => {
+                        const rect =
+                          dotsBtnRef.current?.getBoundingClientRect();
+                        if (rect) {
+                          setLinkAnchorPos({
+                            top: rect.bottom + 8,
+                            left: Math.max(16, rect.right - 320),
+                          });
+                        }
+                        setMenuOpen(false);
+                        setLinkPopoverOpen(true);
+                      }}
+                      className={toolBtn(editor.isActive("link"))}
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Quote"
+                      onClick={() =>
+                        editor.chain().focus().toggleBlockquote().run()
+                      }
+                      className={toolBtn(editor.isActive("blockquote"))}
+                    >
+                      <Quote className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Code block"
+                      onClick={() =>
+                        editor.chain().focus().toggleCodeBlock().run()
+                      }
+                      className={toolBtn(editor.isActive("codeBlock"))}
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Divider"
+                      onClick={() =>
+                        editor.chain().focus().setHorizontalRule().run()
+                      }
+                      className={toolBtn()}
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Callout box"
+                      onClick={() => {
+                        editor
+                          .chain()
+                          .focus()
+                          .toggleCallout({ tone: "info", emoji: "💡" })
+                          .run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn(editor.isActive("calloutBlock"))}
+                    >
+                      <MessageSquareQuote className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Collapsible toggle"
+                      onClick={() => {
+                        editor
+                          .chain()
+                          .focus()
+                          .setToggleBlock({
+                            summary: "Toggle section",
+                            open: true,
+                          })
+                          .run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn(editor.isActive("toggleBlock"))}
+                    >
+                      <ChevronRightSquare className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="2 Columns layout"
+                      onClick={() => {
+                        editor.chain().focus().insertColumns(2).run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn(editor.isActive("columnsBlock"))}
+                    >
+                      <Columns2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Table of contents"
+                      onClick={() => {
+                        editor.chain().focus().insertTocBlock().run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn()}
+                    >
+                      <ListTree className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Insert Table"
+                      onClick={() => {
+                        editor
+                          .chain()
+                          .focus()
+                          .insertTable({
+                            rows: 3,
+                            cols: 3,
+                            withHeaderRow: true,
+                          })
+                          .run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn(editor.isActive("table"))}
+                    >
+                      <Table2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Insert today's date"
+                      onClick={() => {
+                        const formatted = new Date().toLocaleDateString(
+                          undefined,
+                          { year: "numeric", month: "short", day: "numeric" },
+                        );
+                        editor
+                          .chain()
+                          .focus()
+                          .insertContent(`${formatted} `)
+                          .run();
+                      }}
+                      className={toolBtn()}
+                    >
+                      <CalendarDays className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Clear formatting"
+                      onClick={() =>
+                        editor
+                          .chain()
+                          .focus()
+                          .clearNodes()
+                          .unsetAllMarks()
+                          .run()
+                      }
+                      className={toolBtn()}
+                    >
+                      <RemoveFormatting className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
+                {/* Media & Embeds (all tools previously in EditorMoreMenu) */}
                 <div
-                  className="grid grid-cols-7 gap-0.5"
-                  onMouseDown={(e) => e.preventDefault()}
+                  data-testid="topbar-media-tools"
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2"
                 >
-                  <button
-                    type="button"
-                    title="Undo"
-                    onClick={() => editor.chain().focus().undo().run()}
-                    className={toolBtn()}
+                  <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                    Media &amp; Blocks
+                  </div>
+                  <div
+                    className="grid grid-cols-2 gap-1 text-xs"
+                    onMouseDown={(e) => e.preventDefault()}
                   >
-                    <Undo2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Redo"
-                    onClick={() => editor.chain().focus().redo().run()}
-                    className={toolBtn()}
-                  >
-                    <Redo2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Paragraph"
-                    onClick={() => editor.chain().focus().setParagraph().run()}
-                    className={toolBtn(editor.isActive("paragraph"))}
-                  >
-                    <Pilcrow className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Heading 1"
-                    onClick={() =>
-                      editor.chain().focus().toggleHeading({ level: 1 }).run()
-                    }
-                    className={toolBtn(
-                      editor.isActive("heading", { level: 1 }),
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-image"
+                      onClick={() => imageInputRef.current?.click()}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Insert image</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-video"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setVideoModalOpen(true);
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Film className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Insert video</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-bookmark"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setBookmarkModalOpen(true);
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Bookmark className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Bookmark card</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-excalidraw"
+                      onClick={() => {
+                        editor.chain().focus().setExcalidrawBlock().run();
+                        setMenuOpen(false);
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Excalidraw</span>
+                    </button>
+                    {onOpenPagePicker && (
+                      <button
+                        type="button"
+                        data-testid="topbar-tool-link-page"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenPagePicker();
+                        }}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                        <span className="truncate">Link to page</span>
+                      </button>
                     )}
-                  >
-                    <Heading1 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Heading 2"
-                    onClick={() =>
-                      editor.chain().focus().toggleHeading({ level: 2 }).run()
-                    }
-                    className={toolBtn(
-                      editor.isActive("heading", { level: 2 }),
+                    {onCreateSubpage && (
+                      <button
+                        type="button"
+                        data-testid="topbar-tool-subsketch"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          void onCreateSubpage(note.id, "", {
+                            openAfterCreate: true,
+                            kind: "sketchbook",
+                          });
+                        }}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                      >
+                        <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                        <span className="truncate">Sketch subpage</span>
+                      </button>
                     )}
-                  >
-                    <Heading2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Heading 3"
-                    onClick={() =>
-                      editor.chain().focus().toggleHeading({ level: 3 }).run()
-                    }
-                    className={toolBtn(
-                      editor.isActive("heading", { level: 3 }),
-                    )}
-                  >
-                    <Heading3 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Inline code"
-                    onClick={() => editor.chain().focus().toggleCode().run()}
-                    className={toolBtn(editor.isActive("code"))}
-                  >
-                    <Code className="h-3.5 w-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Bold"
-                    onClick={() => editor.chain().focus().toggleBold().run()}
-                    className={toolBtn(editor.isActive("bold"))}
-                  >
-                    <Bold className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Italic"
-                    onClick={() => editor.chain().focus().toggleItalic().run()}
-                    className={toolBtn(editor.isActive("italic"))}
-                  >
-                    <Italic className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Underline"
-                    onClick={() =>
-                      editor.chain().focus().toggleUnderline().run()
-                    }
-                    className={toolBtn(editor.isActive("underline"))}
-                  >
-                    <Underline className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Strikethrough"
-                    onClick={() => editor.chain().focus().toggleStrike().run()}
-                    className={toolBtn(editor.isActive("strike"))}
-                  >
-                    <Strikethrough className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Bullet list"
-                    onClick={() =>
-                      editor.chain().focus().toggleBulletList().run()
-                    }
-                    className={toolBtn(editor.isActive("bulletList"))}
-                  >
-                    <List className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Numbered list"
-                    onClick={() =>
-                      editor.chain().focus().toggleOrderedList().run()
-                    }
-                    className={toolBtn(editor.isActive("orderedList"))}
-                  >
-                    <ListOrdered className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Checklist"
-                    onClick={() =>
-                      editor.chain().focus().toggleTaskList().run()
-                    }
-                    className={toolBtn(editor.isActive("taskList"))}
-                  >
-                    <CheckSquare className="h-3.5 w-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Quote"
-                    onClick={() =>
-                      editor.chain().focus().toggleBlockquote().run()
-                    }
-                    className={toolBtn(editor.isActive("blockquote"))}
-                  >
-                    <Quote className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Divider"
-                    onClick={() =>
-                      editor.chain().focus().setHorizontalRule().run()
-                    }
-                    className={toolBtn()}
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Insert Table"
-                    onClick={() => {
-                      editor
-                        .chain()
-                        .focus()
-                        .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-                        .run();
-                      setMenuOpen(false);
-                    }}
-                    className={toolBtn(editor.isActive("table"))}
-                  >
-                    <Table2 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Drawing (Excalidraw)"
-                    onClick={() => {
-                      editor.chain().focus().setExcalidrawBlock().run();
-                      setMenuOpen(false);
-                    }}
-                    className={toolBtn()}
-                  >
-                    <PenTool className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Clear formatting"
-                    onClick={() =>
-                      editor
-                        .chain()
-                        .focus()
-                        .clearNodes()
-                        .unsetAllMarks()
-                        .run()
-                    }
-                    className={toolBtn()}
-                  >
-                    <RemoveFormatting className="h-3.5 w-3.5" />
-                  </button>
+                  </div>
                 </div>
+
+                {/* Contextual Table Controls when cursor is inside a table */}
+                {inTable && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2">
+                    <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                      Table Tools
+                    </div>
+                    <div
+                      className="grid grid-cols-6 gap-0.5"
+                      onMouseDown={(e) => e.preventDefault()}
+                    >
+                      <button
+                        type="button"
+                        title="Add row above"
+                        onClick={() =>
+                          editor.chain().focus().addRowBefore().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Add row below"
+                        onClick={() =>
+                          editor.chain().focus().addRowAfter().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Add column left"
+                        onClick={() =>
+                          editor.chain().focus().addColumnBefore().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Add column right"
+                        onClick={() =>
+                          editor.chain().focus().addColumnAfter().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Toggle header row"
+                        onClick={() =>
+                          editor.chain().focus().toggleHeaderRow().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <Heading className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Merge selected cells"
+                        onClick={() =>
+                          editor.chain().focus().mergeCells().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <Merge className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Split cell"
+                        onClick={() =>
+                          editor.chain().focus().splitCell().run()
+                        }
+                        className={toolBtn()}
+                      >
+                        <Split className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete row"
+                        onClick={() =>
+                          editor.chain().focus().deleteRow().run()
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete column"
+                        onClick={() =>
+                          editor.chain().focus().deleteColumn().run()
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete entire table"
+                        onClick={() => {
+                          editor.chain().focus().deleteTable().run();
+                          setMenuOpen(false);
+                        }}
+                        className="col-span-3 inline-flex h-8 items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete table</span>
+                      </button>
+                    </div>
+
+                    <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                      <div
+                        className="mb-1.5 flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
+                        {(["cell", "row", "table"] as TableBgTarget[]).map(
+                          (t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => setTableBgTarget(t)}
+                              className={segmentedBtn(tableBgTarget === t)}
+                            >
+                              {t.charAt(0).toUpperCase() + t.slice(1)}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                      <div
+                        className="flex items-center justify-between gap-1"
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
+                        {TABLE_CELL_COLORS.map((color) => (
+                          <button
+                            key={color.name}
+                            type="button"
+                            title={`${color.name} (${tableBgTarget})`}
+                            onClick={() =>
+                              applyTableBackground(
+                                editor,
+                                tableBgTarget,
+                                color.value,
+                              )
+                            }
+                            className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--border)] transition-transform hover:scale-110"
+                            style={{
+                              backgroundColor: color.swatch || "transparent",
+                            }}
+                          >
+                            {!color.swatch && (
+                              <Ban className="h-3 w-3 text-[var(--muted)]" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -755,14 +1297,51 @@ export default function PageTopbar({
             </div>
 
             <div className="mt-2 border-t border-[var(--border)] px-2.5 pt-2 text-[11px] text-[var(--muted)]">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span>{formatEditedLabel(note.updatedAt)}</span>
-                <span className="tabular-nums">{wordCount} words</span>
+                <span
+                  data-testid="topbar-doc-stats"
+                  className="tabular-nums"
+                >
+                  {wordCount} words · {charCount} chars · {readMinutes} min
+                </span>
               </div>
             </div>
           </div>,
           document.body,
         )}
+
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void handleImageFileChange(e)}
+      />
+
+      {editor && (
+        <>
+          <VideoInsertModal
+            open={videoModalOpen}
+            onClose={() => setVideoModalOpen(false)}
+            onInsertUrl={(payload) => insertVideoUrlToEditor(editor, payload)}
+            onUploadFile={(file) =>
+              insertVideoFileToEditor(editor, file, note.id)
+            }
+          />
+          <BookmarkInsertModal
+            open={bookmarkModalOpen}
+            onClose={() => setBookmarkModalOpen(false)}
+            onInsert={(payload) => insertBookmarkToEditor(editor, payload)}
+          />
+          <LinkEditPopover
+            editor={editor}
+            open={linkPopoverOpen}
+            onClose={() => setLinkPopoverOpen(false)}
+            anchorPosition={linkAnchorPos}
+          />
+        </>
+      )}
     </header>
   );
 }

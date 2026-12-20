@@ -26,12 +26,23 @@ import {
   TableOfContents,
   getHierarchicalIndexes,
 } from "@tiptap/extension-table-of-contents";
+import {
+  CharacterCount,
+  Focus,
+  Placeholder,
+} from "@tiptap/extensions";
 import { ResizableImage } from "./extensions/ResizableImage";
 import { MediaEmbed } from "./extensions/MediaEmbed";
 import { BookmarkCard } from "./extensions/BookmarkCard";
 import { ExcalidrawBlock } from "./extensions/ExcalidrawBlock";
 import { PageLink } from "./extensions/PageLink";
 import { PageBlock } from "./extensions/PageBlock";
+import { CalloutBlock } from "./extensions/CalloutBlock";
+import { ToggleBlock } from "./extensions/ToggleBlock";
+import { ColumnItem, ColumnsBlock } from "./extensions/ColumnsBlock";
+import { TocBlock } from "./extensions/TocBlock";
+import { KbdMark } from "./extensions/KbdMark";
+import { TypographyRules } from "./extensions/TypographyRules";
 
 // Patch prosemirror-tables known upstream bug (Tiptap Issue #7949 / PR #344)
 // where TableMap throws "RangeError: No cell with offset ... found" when reading irregular tables or selections
@@ -251,12 +262,43 @@ export function createEditorExtensions(collab?: TiptapCollabConfig | null) {
         : null) ?? (typeof window !== "undefined" ? window : ({} as Window)),
   }),
 
+  CharacterCount,
+  Focus.configure({
+    className: "smriti-block-focus",
+    mode: "shallowest",
+  }),
+  Placeholder.configure({
+    includeChildren: true,
+    placeholder: ({ node, editor }) => {
+      if (node.type.name === "heading") {
+        return `Heading ${Number(node.attrs.level ?? 1)}`;
+      }
+      if (editor.isActive("calloutBlock")) {
+        return "Callout note...";
+      }
+      if (editor.isActive("toggleBlock")) {
+        return "Toggle content...";
+      }
+      if (editor.isActive("columnsBlock")) {
+        return "Column block...";
+      }
+      return "Type '/' for commands, or start writing...";
+    },
+  }),
+
   MediaEmbed,
   BookmarkCard,
   ResizableImage,
   ExcalidrawBlock,
   PageLink,
   PageBlock,
+  CalloutBlock,
+  ToggleBlock,
+  ColumnItem,
+  ColumnsBlock,
+  TocBlock,
+  KbdMark,
+  TypographyRules,
   ...(collab
     ? [
         Collaboration.configure({

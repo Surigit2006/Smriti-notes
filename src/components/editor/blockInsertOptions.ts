@@ -1,12 +1,20 @@
 import type { Editor } from "@tiptap/react";
 import {
+  Bookmark,
+  CalendarDays,
   CheckSquare,
+  ChevronRightSquare,
   Code2,
+  Columns2,
+  Film,
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
   List,
   ListOrdered,
+  ListTree,
+  MessageSquareQuote,
   Minus,
   PenTool,
   Pilcrow,
@@ -14,6 +22,7 @@ import {
   Table2,
   type LucideIcon,
 } from "lucide-react";
+import { dispatchEditorMediaAction } from "./mediaAndTableActions";
 
 export interface BlockInsertOption {
   id: string;
@@ -166,6 +175,102 @@ export const BLOCK_INSERT_OPTIONS: BlockInsertOption[] = [
       const chain = ed.chain().focus();
       if (range) chain.deleteRange(range);
       chain.setExcalidrawBlock().run();
+    },
+  },
+  {
+    id: "callout",
+    label: "Callout",
+    keywords: "callout info tip warning alert box note",
+    icon: MessageSquareQuote,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.setCallout({ tone: "info", emoji: "💡" }).run();
+    },
+  },
+  {
+    id: "toggle",
+    label: "Toggle list",
+    keywords: "toggle collapse accordion details dropdown section",
+    icon: ChevronRightSquare,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.setToggleBlock({ summary: "Toggle section", open: true }).run();
+    },
+  },
+  {
+    id: "columns",
+    label: "2 Columns",
+    keywords: "columns layout side by side two grid split",
+    icon: Columns2,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertColumns(2).run();
+    },
+  },
+  {
+    id: "toc",
+    label: "Table of contents",
+    keywords: "toc contents outline headings summary index",
+    icon: ListTree,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertTocBlock().run();
+    },
+  },
+  {
+    id: "image",
+    label: "Image",
+    keywords: "image picture photo upload png jpg",
+    icon: ImageIcon,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.run();
+      dispatchEditorMediaAction("insert-image");
+    },
+  },
+  {
+    id: "video",
+    label: "Video / Audio",
+    keywords: "video youtube vimeo audio media embed mp4",
+    icon: Film,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.run();
+      dispatchEditorMediaAction("insert-video");
+    },
+  },
+  {
+    id: "bookmark",
+    label: "Bookmark card",
+    keywords: "bookmark url website link card preview",
+    icon: Bookmark,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.run();
+      dispatchEditorMediaAction("insert-bookmark");
+    },
+  },
+  {
+    id: "date",
+    label: "Today's date",
+    keywords: "date today time stamp calendar",
+    icon: CalendarDays,
+    apply: (ed, range) => {
+      const formatted = new Date().toLocaleDateString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+      });
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertContent(`${formatted} `).run();
     },
   },
 ];

@@ -594,19 +594,23 @@ html[data-transparent="true"] [role="menu"] {
 }
 
 /* ========================================
-   Empty Editor Placeholder
+   Contextual Block Placeholders & Active Focus
 ======================================== */
 
 .tiptap p.is-editor-empty:first-child::before,
-.ProseMirror p.is-editor-empty:first-child::before,
-.smriti-editor-content p.is-editor-empty:first-child::before {
+.ProseMirror .is-empty::before,
+.smriti-editor-content .is-empty::before {
   float: left;
   text-align: left;
   height: 0;
   color: var(--muted);
-  opacity: 0.75;
+  opacity: 0.68;
   pointer-events: none;
-  content: "Start writing...";
+  content: attr(data-placeholder);
+}
+
+.ProseMirror > .smriti-block-focus {
+  border-radius: 6px;
 }
 
 /* ========================================
