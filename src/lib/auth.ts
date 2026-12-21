@@ -58,21 +58,25 @@ function createAuthInstance() {
     };
   }
 
+  const normalizeOrigin = (url?: string): string | undefined => {
+    const trimmed = url?.trim().replace(/\/+$/, "");
+    return trimmed || undefined;
+  };
+
   const extraOrigins = (process.env.TRUSTED_ORIGINS ?? "")
     .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+    .map((origin) => normalizeOrigin(origin))
+    .filter((v): v is string => Boolean(v));
 
-  const primaryUrl =
-    process.env.BETTER_AUTH_URL?.trim() ||
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-    undefined;
+  const betterAuthUrl = normalizeOrigin(process.env.BETTER_AUTH_URL);
+  const publicAppUrl = normalizeOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  const primaryUrl = betterAuthUrl || publicAppUrl;
 
   const trustedOrigins = Array.from(
     new Set(
       [
-        process.env.BETTER_AUTH_URL?.trim(),
-        process.env.NEXT_PUBLIC_APP_URL?.trim(),
+        betterAuthUrl,
+        publicAppUrl,
         ...extraOrigins,
         ...(process.env.NODE_ENV !== "production"
           ? ["http://localhost:3000", "http://127.0.0.1:3000"]

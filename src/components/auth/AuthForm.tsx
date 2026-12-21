@@ -2,12 +2,12 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Check,
   Cloud,
-  FileText,
   Loader2,
   Lock,
   Mail,
@@ -158,9 +158,14 @@ export default function AuthForm({
       <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-5 py-6 sm:px-8">
         <header className="flex items-center justify-between gap-4">
           <Link href="/" className="group flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-2xl bg-[var(--foreground)] text-[var(--background)] transition-transform group-hover:-rotate-6">
-              <FileText size={20} />
-            </div>
+            <Image
+              src="/icons/smriti-icon-192.png"
+              alt="Smriti Notes"
+              width={40}
+              height={40}
+              unoptimized
+              className="size-10 rounded-xl shadow-xs transition-transform group-hover:-rotate-6"
+            />
             <div>
               <p className="text-base font-bold tracking-tight">Smriti Notes</p>
               <p className="text-xs text-[var(--muted)]">
