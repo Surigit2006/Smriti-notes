@@ -1,34 +1,39 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Settings } from "lucide-react";
 
-import WorkspaceSettingsModal from "@/components/settings/WorkspaceSettingsModal";
+import WorkspaceSettingsModal, {
+  type SettingsTab,
+} from "@/components/settings/WorkspaceSettingsModal";
+import { useIsMobile } from "@/hooks/useIsMobile";
 
 export default function ThemePicker() {
   const [open, setOpen] = useState(false);
+  const [initialTab, setInitialTab] = useState<SettingsTab>("editor");
+  const isCompact = useIsMobile(1024);
 
   useEffect(() => {
-    const handleOpen = () => setOpen(true);
+    const handleOpen = (event: Event) => {
+      if (typeof window !== "undefined" && window.innerWidth < 1024) {
+        return;
+      }
+      const custom = event as CustomEvent<{ tab?: SettingsTab }>;
+      if (custom.detail?.tab) {
+        setInitialTab(custom.detail.tab);
+      }
+      setOpen(true);
+    };
     window.addEventListener("smriti:open-settings", handleOpen);
     return () => window.removeEventListener("smriti:open-settings", handleOpen);
   }, []);
 
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label="Open workspace settings"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title="Settings & Themes"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] md:h-9 md:w-9"
-      >
-        <Settings size={17} />
-      </button>
+  if (!open || isCompact) return null;
 
-      <WorkspaceSettingsModal open={open} onClose={() => setOpen(false)} />
-    </>
+  return (
+    <WorkspaceSettingsModal
+      open={open}
+      initialTab={initialTab}
+      onClose={() => setOpen(false)}
+    />
   );
 }

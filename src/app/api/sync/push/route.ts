@@ -16,9 +16,11 @@ import type {
   SyncPushRequest,
   SyncPushResponse,
   SyncStickyNotePayload,
+  SyncWorkspacePayload,
 } from "@/lib/sync/types";
 
 const ENTITY_ORDER: Record<SyncEntityType, number> = {
+  workspace: 0,
   folder: 1,
   note: 2,
   stickyNote: 3,
@@ -82,6 +84,7 @@ export async function POST(request: Request) {
   const ordered = sortMutations(body.mutations);
   const now = new Date();
 
+  const workspaceIdsToFetch = new Set<string>();
   const folderIdsToFetch = new Set<string>();
   const noteIdsToFetch = new Set<string>();
   const stickyIdsToFetch = new Set<string>();
@@ -89,14 +92,21 @@ export async function POST(request: Request) {
 
   for (const m of ordered) {
     if (!m.entityId) continue;
-    if (m.entityType === "folder") {
+    if (m.entityType === "workspace") {
+      workspaceIdsToFetch.add(m.entityId);
+    } else if (m.entityType === "folder") {
       folderIdsToFetch.add(m.entityId);
+      const folderPayload = m.payload as SyncFolderPayload | null;
+      if (folderPayload?.workspaceId) workspaceIdsToFetch.add(folderPayload.workspaceId);
     } else if (m.entityType === "note") {
       noteIdsToFetch.add(m.entityId);
       const notePayload = m.payload as SyncNotePayload | null;
       if (notePayload?.folderId) folderIdsToFetch.add(notePayload.folderId);
+      if (notePayload?.workspaceId) workspaceIdsToFetch.add(notePayload.workspaceId);
     } else if (m.entityType === "stickyNote") {
       stickyIdsToFetch.add(m.entityId);
+      const stickyPayload = m.payload as SyncStickyNotePayload | null;
+      if (stickyPayload?.workspaceId) workspaceIdsToFetch.add(stickyPayload.workspaceId);
     } else if (m.entityType === "asset") {
       assetIdsToFetch.add(m.entityId);
       const assetPayload = m.payload as SyncAssetPayload | null;
@@ -106,9 +116,26 @@ export async function POST(request: Request) {
 
   await prisma.$transaction(
     async (tx) => {
-      // Preload all referenced records in 4 batched queries to avoid N+1 round-trips.
-      const [existingFolders, existingNotes, existingStickies, existingAssets] =
-        await Promise.all([
+      // Preload all referenced records in batched queries to avoid N+1 round-trips.
+      const [
+        existingWorkspaces,
+        existingFolders,
+        existingNotes,
+        existingStickies,
+        existingAssets,
+      ] = await Promise.all([
+          workspaceIdsToFetch.size > 0
+            ? tx.workspace.findMany({
+                where: { id: { in: Array.from(workspaceIdsToFetch) } },
+                select: {
+                  id: true,
+                  userId: true,
+                  updatedAt: true,
+                  deletedAt: true,
+                  serverUpdatedAt: true,
+                },
+              })
+            : Promise.resolve([]),
           folderIdsToFetch.size > 0
             ? tx.folder.findMany({
                 where: { id: { in: Array.from(folderIdsToFetch) } },
@@ -159,6 +186,7 @@ export async function POST(request: Request) {
             : Promise.resolve([]),
         ]);
 
+      const workspaceMap = new Map(existingWorkspaces.map((w) => [w.id, w]));
       const folderMap = new Map(existingFolders.map((f) => [f.id, f]));
       const noteMap = new Map(existingNotes.map((n) => [n.id, n]));
       const stickyMap = new Map(existingStickies.map((s) => [s.id, s]));
@@ -184,6 +212,109 @@ export async function POST(request: Request) {
           });
           continue;
         }
+
+        if (entityType === "workspace") {
+          const existing = workspaceMap.get(entityId);
+          if (existing && existing.userId !== user.id) {
+            rejected.push({ seq, entityType, entityId, reason: "forbidden" });
+            continue;
+          }
+
+          if (operation === "delete") {
+            if (existing) {
+              const updated = await tx.workspace.update({
+                where: { id: entityId },
+                data: { deletedAt: now },
+              });
+              workspaceMap.set(entityId, { ...existing, deletedAt: now });
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: updated.serverUpdatedAt.toISOString(),
+              });
+            } else {
+              appliedIds.push({
+                seq,
+                entityType,
+                entityId,
+                serverUpdatedAt: now.toISOString(),
+              });
+            }
+            continue;
+          }
+
+          const ws = payload as SyncWorkspacePayload | null;
+          if (!ws) {
+            rejected.push({
+              seq,
+              entityType,
+              entityId,
+              reason: "missing_payload",
+            });
+            continue;
+          }
+
+          if (
+            existing &&
+            (existing.deletedAt !== null ||
+              existing.updatedAt.getTime() > clientDate.getTime())
+          ) {
+            appliedIds.push({
+              seq,
+              entityType,
+              entityId,
+              serverUpdatedAt: existing.serverUpdatedAt.toISOString(),
+            });
+            continue;
+          }
+
+          const saved = await tx.workspace.upsert({
+            where: { id: entityId },
+            create: {
+              id: entityId,
+              userId: user.id,
+              name: ws.name,
+              icon: ws.icon ?? null,
+              isDefault: Boolean(ws.isDefault),
+              createdAt: parseIsoDate(ws.createdAt, clientDate),
+              updatedAt: parseIsoDate(ws.updatedAt, clientDate),
+            },
+            update: {
+              name: ws.name,
+              ...(ws.icon !== undefined ? { icon: ws.icon } : {}),
+              isDefault: Boolean(ws.isDefault),
+              updatedAt: parseIsoDate(ws.updatedAt, clientDate),
+              deletedAt: null,
+            },
+          });
+
+          workspaceMap.set(entityId, {
+            id: saved.id,
+            userId: saved.userId,
+            updatedAt: saved.updatedAt,
+            deletedAt: saved.deletedAt,
+            serverUpdatedAt: saved.serverUpdatedAt,
+          });
+          appliedIds.push({
+            seq,
+            entityType,
+            entityId,
+            serverUpdatedAt: saved.serverUpdatedAt.toISOString(),
+          });
+          continue;
+        }
+
+        const resolveOwnedWorkspaceId = (
+          candidate: string | null | undefined,
+        ): string | null => {
+          if (!candidate) return null;
+          const wsRow = workspaceMap.get(candidate);
+          if (!wsRow || wsRow.userId !== user.id || wsRow.deletedAt !== null) {
+            return null;
+          }
+          return candidate;
+        };
 
         if (entityType === "folder") {
           const existing = folderMap.get(entityId);
@@ -245,17 +376,20 @@ export async function POST(request: Request) {
             continue;
           }
 
+          const folderWorkspaceId = resolveOwnedWorkspaceId(folder.workspaceId);
           const saved = await tx.folder.upsert({
             where: { id: entityId },
             create: {
               id: entityId,
               userId: user.id,
+              workspaceId: folderWorkspaceId,
               name: folder.name,
               isTrashed: Boolean(folder.isTrashed),
               createdAt: parseIsoDate(folder.createdAt, clientDate),
               updatedAt: parseIsoDate(folder.updatedAt, clientDate),
             },
             update: {
+              workspaceId: folderWorkspaceId,
               name: folder.name,
               isTrashed: Boolean(folder.isTrashed),
               updatedAt: parseIsoDate(folder.updatedAt, clientDate),
@@ -385,11 +519,13 @@ export async function POST(request: Request) {
             }
           }
 
+          const noteWorkspaceId = resolveOwnedWorkspaceId(note.workspaceId);
           const saved = await tx.note.upsert({
             where: { id: entityId },
             create: {
               id: entityId,
               userId: user.id,
+              workspaceId: noteWorkspaceId,
               folderId: resolvedFolderId,
               parentId: note.parentId ?? null,
               title: note.title ?? "",
@@ -409,7 +545,7 @@ export async function POST(request: Request) {
             },
             update: {
               ...(existing && existing.userId === user.id
-                ? { folderId: resolvedFolderId }
+                ? { folderId: resolvedFolderId, workspaceId: noteWorkspaceId }
                 : {}),
               parentId: note.parentId ?? null,
               title: note.title ?? "",
@@ -501,11 +637,13 @@ export async function POST(request: Request) {
             continue;
           }
 
+          const stickyWorkspaceId = resolveOwnedWorkspaceId(sticky.workspaceId);
           const saved = await tx.stickyNote.upsert({
             where: { id: entityId },
             create: {
               id: entityId,
               userId: user.id,
+              workspaceId: stickyWorkspaceId,
               content: sticky.content ?? "",
               color: sticky.color || "amber",
               isPinned: Boolean(sticky.isPinned),
@@ -513,6 +651,7 @@ export async function POST(request: Request) {
               updatedAt: parseIsoDate(sticky.updatedAt, clientDate),
             },
             update: {
+              workspaceId: stickyWorkspaceId,
               content: sticky.content ?? "",
               color: sticky.color || "amber",
               isPinned: Boolean(sticky.isPinned),

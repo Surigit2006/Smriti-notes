@@ -13,13 +13,14 @@ export async function getStickyNotes(): Promise<LocalStickyNote[]> {
   const items = await db.stickyNotes.toArray();
   return items.sort((a, b) => {
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-    return (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt);
+    return (b.createdAt ?? b.updatedAt).localeCompare(a.createdAt ?? a.updatedAt);
   });
 }
 
 export async function createStickyNote(
   content = "",
   color: StickyColor = "amber",
+  workspaceId: string | null = null,
 ): Promise<LocalStickyNote> {
   const timestamp = now();
   let sticky!: LocalStickyNote;
@@ -32,6 +33,7 @@ export async function createStickyNote(
       sticky = {
         id: crypto.randomUUID(),
         ownerId: ownerEntry?.value ?? null,
+        workspaceId,
         content,
         color,
         isPinned: false,

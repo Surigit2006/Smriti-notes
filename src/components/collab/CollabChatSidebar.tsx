@@ -7,10 +7,12 @@ import {
   CheckCircle2,
   Clock,
   CornerDownRight,
+  Film,
   MapPin,
   MessageSquare,
   RotateCcw,
   Send,
+  Smile,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,6 +20,8 @@ import type { LocalCollabMessage } from "@/database/dexie";
 import { useSyncStatus } from "@/components/SyncProvider";
 import { useOptionalCollab } from "./CollabContext";
 import { pickCollaboratorColor, type CollabAnchorData } from "@/lib/collab/types";
+import { UnifiedEmojiPicker } from "@/components/emoji/UnifiedEmojiPicker";
+import { ChatGifPicker } from "./ChatGifPicker";
 
 function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -70,8 +74,10 @@ export function CollabChatSidebar() {
   const [editingDraft, setEditingDraft] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [composerTray, setComposerTray] = useState<"none" | "emoji" | "gif">("none");
 
   const listEndRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const messages = useMemo(
@@ -165,6 +171,11 @@ export function CollabChatSidebar() {
     setActionError(null);
     notifyTyping(false);
 
+    const anchorSnapshot = pendingAnchor;
+    setComposerText("");
+    setComposerTray("none");
+    clearPendingAnchor();
+
     const mentionMatches = Array.from(
       trimmed.matchAll(/@([a-zA-Z0-9._-]+)/g),
     ).map((m) => m[1]);
@@ -172,15 +183,45 @@ export function CollabChatSidebar() {
     try {
       await client.sendMessage({
         body: trimmed,
-        anchorType: pendingAnchor?.anchorType ?? "PAGE",
-        anchorData: pendingAnchor?.anchorData ?? null,
+        anchorType: anchorSnapshot?.anchorType ?? "PAGE",
+        anchorData: anchorSnapshot?.anchorData ?? null,
         mentions: mentionMatches,
       });
-      setComposerText("");
-      clearPendingAnchor();
     } catch (err) {
+      setComposerText(trimmed);
       setActionError(
         err instanceof Error ? err.message : "Failed to send message.",
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendGif = async (gif: { url: string; title: string }) => {
+    if (!client || sending) return;
+    setSending(true);
+    setActionError(null);
+    notifyTyping(false);
+
+    const caption = composerText.trim() || gif.title || "GIF";
+    const anchorSnapshot = pendingAnchor;
+    if (composerText.trim()) setComposerText("");
+    setComposerTray("none");
+    clearPendingAnchor();
+
+    try {
+      await client.sendMessage({
+        body: caption,
+        anchorType: anchorSnapshot?.anchorType ?? "PAGE",
+        anchorData: {
+          ...(anchorSnapshot?.anchorData ?? {}),
+          gifUrl: gif.url,
+          gifTitle: gif.title,
+        },
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to send GIF.",
       );
     } finally {
       setSending(false);
@@ -524,9 +565,29 @@ export function CollabChatSidebar() {
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-1 whitespace-pre-wrap break-words pl-7 text-xs leading-relaxed text-[var(--foreground)]">
-                    {msg.body}
-                  </p>
+                  <div className="mt-1 space-y-1.5 pl-7">
+                    {(msg.anchorData as CollabAnchorData | null)?.gifUrl ? (
+                      <>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          data-testid="chat-message-gif"
+                          src={(msg.anchorData as CollabAnchorData).gifUrl}
+                          alt={(msg.anchorData as CollabAnchorData).gifTitle || msg.body}
+                          className="max-h-40 w-auto max-w-full rounded-lg border border-[var(--border-subtle)] object-contain"
+                        />
+                        {msg.body &&
+                          msg.body !== (msg.anchorData as CollabAnchorData).gifTitle && (
+                            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--foreground)]">
+                              {msg.body}
+                            </p>
+                          )}
+                      </>
+                    ) : (
+                      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--foreground)]">
+                        {msg.body}
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {/* Nested Thread Replies */}
@@ -637,6 +698,60 @@ export function CollabChatSidebar() {
           </div>
         ) : (
           <form onSubmit={handleSend} className="relative space-y-2">
+            {/* Emoji / GIF Picker Popover */}
+            {composerTray !== "none" && (
+              <div className="absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 shadow-2xl">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <div className="flex items-center gap-1 rounded-lg bg-[var(--surface-subtle)] p-0.5 text-[11px] font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setComposerTray("emoji")}
+                      className={`rounded-md px-2 py-0.5 ${
+                        composerTray === "emoji"
+                          ? "bg-[var(--surface)] text-[var(--foreground)] shadow-xs"
+                          : "text-[var(--muted)]"
+                      }`}
+                    >
+                      Emoji
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerTray("gif")}
+                      className={`rounded-md px-2 py-0.5 ${
+                        composerTray === "gif"
+                          ? "bg-[var(--surface)] text-[var(--foreground)] shadow-xs"
+                          : "text-[var(--muted)]"
+                      }`}
+                    >
+                      GIFs
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close picker"
+                    onClick={() => setComposerTray("none")}
+                    className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {composerTray === "emoji" ? (
+                  <UnifiedEmojiPicker
+                    maxHeightClass="h-44"
+                    onSelect={(emoji) => {
+                      setComposerText((prev) => `${prev}${emoji}`);
+                      composerInputRef.current?.focus();
+                    }}
+                  />
+                ) : (
+                  <ChatGifPicker
+                    onSelect={(gif) => void handleSendGif(gif)}
+                    onClose={() => setComposerTray("none")}
+                  />
+                )}
+              </div>
+            )}
 
             {/* @mention autocomplete */}
             {matchingMentions.length > 0 && (
@@ -667,8 +782,42 @@ export function CollabChatSidebar() {
               </div>
             )}
 
-            <div className="flex items-end gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-1.5 focus-within:border-[var(--accent)]">
+            <div className="flex items-end gap-1 rounded-xl border border-[var(--border)] bg-[var(--background)] p-1.5 focus-within:border-[var(--accent)]">
+              <button
+                type="button"
+                data-testid="chat-emoji-btn"
+                title="Insert emoji"
+                aria-label="Insert emoji"
+                onClick={() =>
+                  setComposerTray((t) => (t === "emoji" ? "none" : "emoji"))
+                }
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                  composerTray === "emoji"
+                    ? "bg-[var(--active)] text-[var(--foreground)]"
+                    : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <Smile className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="chat-gif-btn"
+                title="Send GIF reaction"
+                aria-label="Send GIF reaction"
+                onClick={() =>
+                  setComposerTray((t) => (t === "gif" ? "none" : "gif"))
+                }
+                className={`inline-flex h-7 shrink-0 items-center gap-0.5 rounded-lg px-1.5 text-[10px] font-bold transition-colors ${
+                  composerTray === "gif"
+                    ? "bg-[var(--active)] text-[var(--foreground)]"
+                    : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <Film className="h-3 w-3" />
+                <span>GIF</span>
+              </button>
               <textarea
+                ref={composerInputRef}
                 data-testid="collab-chat-input"
                 value={composerText}
                 onChange={(e) => {

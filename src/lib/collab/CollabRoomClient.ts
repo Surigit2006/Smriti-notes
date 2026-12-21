@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { db, type LocalCollabMessage, type LocalNote } from "@/database/dexie";
 import { subscribeSyncStatus } from "@/database/syncEngine";
+import { applyUpdateIfHasNewChanges } from "@/lib/collab/crdtSchema";
 import {
   base64ToUint8Array,
   pickCollaboratorColor,
@@ -366,7 +367,7 @@ export class CollabRoomClient {
           this.bootstrappedServer = true;
           const serverSV = Y.encodeStateVectorFromUpdate(bytes);
           const unpushedLocalDiff = Y.encodeStateAsUpdate(this.ydoc, serverSV);
-          Y.applyUpdate(this.ydoc, bytes, "remote");
+          applyUpdateIfHasNewChanges(this.ydoc, bytes, "remote");
           const isManagerOrEditor =
             role === "OWNER" || role === "CO_OWNER" || role === "EDITOR";
           if (unpushedLocalDiff.byteLength > 2 && isManagerOrEditor) {
@@ -896,8 +897,7 @@ export class CollabRoomClient {
       }
       if (data.diffBase64) {
         const diff = base64ToUint8Array(data.diffBase64);
-        if (diff.byteLength > 2) {
-          Y.applyUpdate(this.ydoc, diff, "remote");
+        if (applyUpdateIfHasNewChanges(this.ydoc, diff, "remote")) {
           await this.persistLocalCrdtCache();
         }
       }
@@ -970,8 +970,7 @@ export class CollabRoomClient {
         }
         if (payload.yjsStateBase64) {
           const bytes = base64ToUint8Array(payload.yjsStateBase64);
-          if (bytes.byteLength > 0) {
-            Y.applyUpdate(this.ydoc, bytes, "remote");
+          if (applyUpdateIfHasNewChanges(this.ydoc, bytes, "remote")) {
             void this.persistLocalCrdtCache();
           }
         }

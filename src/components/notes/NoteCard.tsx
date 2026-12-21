@@ -1,7 +1,8 @@
 "use client";
 
 import type React from "react";
-import { FileText, Layers, LayoutGrid, MoreHorizontal, PenTool } from "lucide-react";
+import { FileText, Layers, LayoutGrid, MoreHorizontal } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 
 import type { LocalNote } from "@/database/dexie";
 import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
@@ -67,7 +68,7 @@ export default function NoteCard({
         ) : isWorkbenchSketchbook(note) ? (
           <LayoutGrid size={13} className="shrink-0 text-[var(--accent)]" />
         ) : isSketchbookNote(note) ? (
-          <PenTool size={13} className="shrink-0 text-[var(--accent)]" />
+          <SketchPageIcon size={13} className="shrink-0 text-[var(--accent)]" />
         ) : (
           <FileText size={13} className="shrink-0 text-[var(--muted)]/75" />
         )}
@@ -81,7 +82,7 @@ export default function NoteCard({
             (isWorkbenchSketchbook(note)
               ? "Untitled Workbench"
               : isSketchbookNote(note)
-                ? "Untitled Sketchbook"
+                ? "Untitled Sketch Page"
                 : "Untitled Page")}
         </span>
 

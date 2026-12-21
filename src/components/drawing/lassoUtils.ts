@@ -12,11 +12,24 @@ export interface RectBounds {
   height: number;
 }
 
+const FREEHAND_TOOLS = new Set([
+  "pen",
+  "fountain",
+  "pencil",
+  "brush",
+  "highlighter",
+]);
+
+function isFreehandTool(tool: WorkbenchStroke["tool"]): boolean {
+  return FREEHAND_TOOLS.has(tool);
+}
+
 export function getStrokeBounds(stroke: WorkbenchStroke): RectBounds {
   if (
     stroke.tool === "rect" ||
     stroke.tool === "diamond" ||
     stroke.tool === "ellipse" ||
+    stroke.tool === "triangle" ||
     stroke.tool === "line" ||
     stroke.tool === "arrow"
   ) {
@@ -121,7 +134,7 @@ export function isPointInPolygon(pt: Point, polygon: Point[]): boolean {
 }
 
 function getStrokeSamplePoints(stroke: WorkbenchStroke): Point[] {
-  if (stroke.tool === "pen" || stroke.tool === "highlighter") {
+  if (isFreehandTool(stroke.tool)) {
     return stroke.points;
   }
   const b = getStrokeBounds(stroke);
@@ -142,8 +155,8 @@ export function isStrokeInLasso(
   const samples = getStrokeSamplePoints(stroke);
   if (samples.length === 0) return false;
 
-  // Match if at least one sample point (or >=30% for freehand) falls inside lasso
-  if (stroke.tool === "pen" || stroke.tool === "highlighter") {
+  // Match if at least one sample point (or >=25% for freehand) falls inside lasso
+  if (isFreehandTool(stroke.tool)) {
     let hits = 0;
     const step = Math.max(1, Math.floor(samples.length / 24));
     let total = 0;
@@ -199,7 +212,7 @@ export function doesEraserSegmentHitStroke(
 ): boolean {
   const threshold = eraserRadius + Math.max(2, stroke.width * 0.6);
 
-  if (stroke.tool === "pen" || stroke.tool === "highlighter") {
+  if (isFreehandTool(stroke.tool)) {
     const pts = stroke.points;
     if (pts.length === 0) return false;
     if (pts.length === 1) {

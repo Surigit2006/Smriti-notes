@@ -304,12 +304,12 @@ export function CommandBlockHandlerMenu(props: SharedBlockMenuProps) {
             </div>
           )}
 
-          {/* Compact Ink & Wash Dots */}
+          {/* Compact Ink & Highlight Dots */}
           {actions.canColor && (
             <div>
-              <div className="ds-eyebrow mb-1">Ink / Wash</div>
+              <div className="ds-eyebrow mb-1">Text &amp; Highlight Color</div>
               <div className="grid grid-cols-5 gap-1">
-                {BLOCK_TEXT_COLORS.slice(0, 5).map((c) => (
+                {BLOCK_TEXT_COLORS.map((c) => (
                   <button
                     key={c.name}
                     type="button"
@@ -322,7 +322,7 @@ export function CommandBlockHandlerMenu(props: SharedBlockMenuProps) {
                     A
                   </button>
                 ))}
-                {BLOCK_BG_COLORS.slice(1, 6).map((bg) => (
+                {BLOCK_BG_COLORS.map((bg) => (
                   <button
                     key={bg.name}
                     type="button"
@@ -330,7 +330,7 @@ export function CommandBlockHandlerMenu(props: SharedBlockMenuProps) {
                     aria-label={bg.name}
                     onClick={() => actions.handleApplyBgColor(bg.value)}
                     className="h-5 rounded border border-[var(--border)]"
-                    style={{ backgroundColor: bg.value }}
+                    style={{ backgroundColor: bg.value || "var(--surface-subtle)" }}
                   />
                 ))}
               </div>

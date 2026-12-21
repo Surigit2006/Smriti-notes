@@ -6,6 +6,7 @@ import {
   NodeViewWrapper,
   type NodeViewProps,
 } from "@tiptap/react";
+import { UnifiedEmojiPicker } from "@/components/emoji/UnifiedEmojiPicker";
 import {
   CALLOUT_DEFAULT_EMOJI,
   type CalloutTone,
@@ -60,8 +61,6 @@ const TONE_OPTIONS: Array<{
   },
 ];
 
-const QUICK_EMOJIS = ["💡", "ℹ️", "⚠️", "🚨", "📌", "✅", "🚀", "🔥", "📝", "🔍"];
-
 export default function CalloutNodeView({
   node,
   updateAttributes,
@@ -114,7 +113,7 @@ export default function CalloutNodeView({
         </button>
 
         {pickerOpen && editor.isEditable && (
-          <div className="ds-popover ds-popover-enter absolute left-0 top-9 z-40 w-56 p-2">
+          <div className="ds-popover ds-popover-enter absolute left-0 top-9 z-40 w-72 p-2.5">
             <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
               Callout Style
             </div>
@@ -139,25 +138,16 @@ export default function CalloutNodeView({
                 </button>
               ))}
             </div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-              Icon
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+              Icon Library
             </div>
-            <div className="grid grid-cols-5 gap-1">
-              {QUICK_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    updateAttributes({ emoji: em });
-                    setPickerOpen(false);
-                  }}
-                  className="flex h-7 items-center justify-center rounded-md text-sm hover:bg-[var(--hover)]"
-                >
-                  {em}
-                </button>
-              ))}
-            </div>
+            <UnifiedEmojiPicker
+              maxHeightClass="h-40"
+              onSelect={(em) => {
+                updateAttributes({ emoji: em });
+                setPickerOpen(false);
+              }}
+            />
           </div>
         )}
       </div>

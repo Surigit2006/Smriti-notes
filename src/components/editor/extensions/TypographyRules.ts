@@ -6,11 +6,22 @@ const REPLACEMENTS: Array<{ find: RegExp; replace: string }> = [
   { find: /(?:^|\s)(<-)$/, replace: "←" },
   { find: /(?:^|\s)(=>)$/, replace: "⇒" },
   { find: /(?:^|\s)(!=)$/, replace: "≠" },
+  { find: /(?:^|\s)(>=)$/, replace: "≥" },
+  { find: /(?:^|\s)(<=)$/, replace: "≤" },
+  { find: /(?:^|\s)(<<)$/, replace: "«" },
+  { find: /(?:^|\s)(>>)$/, replace: "»" },
   { find: /(?:^|\s)(\+-)$/, replace: "±" },
   { find: /(\.\.\.)$/, replace: "…" },
   { find: /(\(c\))$/i, replace: "©" },
   { find: /(\(tm\))$/i, replace: "™" },
   { find: /(?:^|\s)(1\/2)$/, replace: "½" },
+  { find: /(?:^|\s)(1\/4)$/, replace: "¼" },
+  { find: /(?:^|\s)(3\/4)$/, replace: "¾" },
+  // Smart quotes
+  { find: /(?:^|[\s(\[{])(")$/, replace: "“" },
+  { find: /([^\s(\[{])(")$/, replace: "”" },
+  { find: /(?:^|[\s(\[{])(')$/, replace: "‘" },
+  { find: /([^\s(\[{])(')$/, replace: "’" },
 ];
 
 export const TypographyRules = Extension.create({

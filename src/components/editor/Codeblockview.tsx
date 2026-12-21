@@ -118,7 +118,7 @@ export default function CodeBlockView({
       </div>
 
       <pre>
-        <NodeViewContent />
+        <NodeViewContent<"code"> as="code" />
       </pre>
     </NodeViewWrapper>
   );

@@ -4,10 +4,12 @@ import {
   type LocalFolder,
   type LocalNote,
   type LocalStickyNote,
+  type LocalWorkspace,
   type StickyColor,
   type SyncOutboxItem,
 } from "@/database/dexie";
 import {
+  clearAllLocalWorkspaceData,
   getSyncMeta,
   prepareLocalWorkspaceForUser,
   setSyncMeta,
@@ -211,14 +213,26 @@ async function sendPushBatch(
 
   await db.transaction(
     "rw",
-    [db.folders, db.notes, db.stickyNotes, db.assets, db.syncOutbox],
+    [
+      db.workspaces,
+      db.folders,
+      db.notes,
+      db.stickyNotes,
+      db.assets,
+      db.syncOutbox,
+    ],
     async () => {
       for (const applied of result.appliedIds) {
         if (typeof applied.seq === "number") {
           appliedSeqs.push(applied.seq);
         }
 
-        if (applied.entityType === "folder") {
+        if (applied.entityType === "workspace") {
+          await db.workspaces.update(applied.entityId, {
+            syncStatus: "synced",
+            serverUpdatedAt: applied.serverUpdatedAt,
+          });
+        } else if (applied.entityType === "folder") {
           await db.folders.update(applied.entityId, {
             syncStatus: "synced",
             serverUpdatedAt: applied.serverUpdatedAt,
@@ -337,11 +351,16 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
 
   const data = (await res.json()) as SyncPullResponse;
 
+  const remoteWorkspaces = data.workspaces ?? [];
+  const deletedWorkspaces = data.deleted.workspaces ?? [];
+
   const hasChanges =
+    remoteWorkspaces.length > 0 ||
     data.folders.length > 0 ||
     data.notes.length > 0 ||
     data.stickyNotes.length > 0 ||
     data.assets.length > 0 ||
+    deletedWorkspaces.length > 0 ||
     data.deleted.folders.length > 0 ||
     data.deleted.notes.length > 0 ||
     data.deleted.stickyNotes.length > 0 ||
@@ -350,8 +369,34 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
   if (hasChanges) {
     await db.transaction(
       "rw",
-      [db.folders, db.notes, db.stickyNotes, db.assets, db.syncMeta],
+      [
+        db.workspaces,
+        db.folders,
+        db.notes,
+        db.stickyNotes,
+        db.assets,
+        db.syncMeta,
+      ],
       async () => {
+        for (const remoteWs of remoteWorkspaces) {
+          const local = await db.workspaces.get(remoteWs.id);
+          if (local?.syncStatus === "pending") continue;
+
+          const merged: LocalWorkspace = {
+            id: remoteWs.id,
+            ownerId: userId,
+            name: remoteWs.name,
+            ...(remoteWs.icon !== undefined ? { icon: remoteWs.icon } : {}),
+            isDefault: Boolean(remoteWs.isDefault),
+            isTrashed: false,
+            createdAt: remoteWs.createdAt,
+            updatedAt: remoteWs.updatedAt,
+            serverUpdatedAt: remoteWs.serverUpdatedAt,
+            syncStatus: "synced",
+          };
+          await db.workspaces.put(merged);
+        }
+
         for (const remoteFolder of data.folders) {
           const local = await db.folders.get(remoteFolder.id);
           if (local?.syncStatus === "pending") continue;
@@ -359,6 +404,7 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
           const merged: LocalFolder = {
             id: remoteFolder.id,
             ownerId: userId,
+            workspaceId: remoteFolder.workspaceId ?? null,
             name: remoteFolder.name,
             isTrashed: remoteFolder.isTrashed,
             ...(remoteFolder.isPrivate !== undefined
@@ -400,6 +446,7 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
               ? { isSharedOrPublic: remoteNote.isSharedOrPublic }
               : {}),
             folderId: remoteNote.folderId,
+            workspaceId: remoteNote.workspaceId ?? null,
             parentId: remoteNote.parentId,
             title: remoteNote.title,
             content: remoteNote.content,
@@ -431,6 +478,7 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
           const merged: LocalStickyNote = {
             id: remoteSticky.id,
             ownerId: userId,
+            workspaceId: remoteSticky.workspaceId ?? null,
             content: remoteSticky.content,
             color: (remoteSticky.color as StickyColor) || "amber",
             isPinned: remoteSticky.isPinned,
@@ -464,6 +512,13 @@ async function pullRemoteChanges(userId: string): Promise<boolean> {
             syncStatus: "synced",
           };
           await db.assets.put(merged);
+        }
+
+        for (const deletedWorkspaceId of deletedWorkspaces) {
+          const local = await db.workspaces.get(deletedWorkspaceId);
+          if (local?.syncStatus !== "pending") {
+            await db.workspaces.delete(deletedWorkspaceId);
+          }
         }
 
         for (const deletedFolderId of data.deleted.folders) {
@@ -628,4 +683,20 @@ export async function configureSyncSession(userId: string | null): Promise<void>
   if (navigator.onLine) {
     await syncNow();
   }
+}
+
+export async function clearWorkspaceDataLocally(options?: {
+  preserveActiveUserId?: boolean;
+}): Promise<void> {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  await clearAllLocalWorkspaceData(options);
+  emitStatus({
+    pendingCount: 0,
+    lastSyncedAt: null,
+    lastError: null,
+  });
+  emitRemoteApplied();
 }

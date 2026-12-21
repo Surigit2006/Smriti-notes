@@ -9,8 +9,11 @@ export type PageIndicatorPlacement =
   | "hidden";
 export type OutlinePosition = "right" | "left" | "hidden";
 export type EditorFontStyle = "sans" | "serif" | "mono";
+export type SketchDockStyle = "pill-bottom" | "side-left" | "excalidraw-board";
+export type AppAppearanceStyle = "notion" | "studio" | "minimal" | "glass" | "brutal";
 
 export interface SmritiSettings {
+  appStyle: AppAppearanceStyle;
   topbarMode: TopbarMode;
   blockMenuStyle: EditorMenuStyle;
   selectionMenuStyle: EditorMenuStyle;
@@ -22,6 +25,9 @@ export interface SmritiSettings {
   showItemCounts: boolean;
   showOfflineIndicator: boolean;
   defaultSketchTemplate: SketchbookPaperTemplate;
+  sketchDockStyle: SketchDockStyle;
+  sketchAutoAlignShapes: boolean;
+  enableNoteContextMenu: boolean;
   workbenchShowGrid: boolean;
   touchTwoFingerContextMenu: boolean;
 }
@@ -29,9 +35,10 @@ export interface SmritiSettings {
 export const SETTINGS_STORAGE_KEY = "smriti-settings-v1";
 
 export const DEFAULT_SMRITI_SETTINGS: SmritiSettings = {
+  appStyle: "notion",
   topbarMode: "tools",
-  blockMenuStyle: "studio",
-  selectionMenuStyle: "studio",
+  blockMenuStyle: "notion",
+  selectionMenuStyle: "notion",
   pageIndicatorPlacement: "topbar",
   outlinePosition: "right",
   editorFont: "sans",
@@ -40,6 +47,9 @@ export const DEFAULT_SMRITI_SETTINGS: SmritiSettings = {
   showItemCounts: false,
   showOfflineIndicator: true,
   defaultSketchTemplate: "grid",
+  sketchDockStyle: "pill-bottom",
+  sketchAutoAlignShapes: true,
+  enableNoteContextMenu: false,
   workbenchShowGrid: true,
   touchTwoFingerContextMenu: true,
 };
@@ -65,6 +75,18 @@ const VALID_TEMPLATES = new Set<SketchbookPaperTemplate>([
   "ruled",
   "blank",
 ]);
+const VALID_SKETCH_DOCKS = new Set<SketchDockStyle>([
+  "pill-bottom",
+  "side-left",
+  "excalidraw-board",
+]);
+const VALID_APP_STYLES = new Set<AppAppearanceStyle>([
+  "notion",
+  "studio",
+  "minimal",
+  "glass",
+  "brutal",
+]);
 
 export function parseStoredSettings(raw: string | null): SmritiSettings {
   if (!raw) return { ...DEFAULT_SMRITI_SETTINGS };
@@ -83,6 +105,10 @@ export function parseStoredSettings(raw: string | null): SmritiSettings {
         : undefined;
 
     return {
+      appStyle:
+        parsed.appStyle && VALID_APP_STYLES.has(parsed.appStyle)
+          ? parsed.appStyle
+          : DEFAULT_SMRITI_SETTINGS.appStyle,
       topbarMode:
         parsed.topbarMode && VALID_TOPBAR_MODES.has(parsed.topbarMode)
           ? parsed.topbarMode
@@ -130,6 +156,18 @@ export function parseStoredSettings(raw: string | null): SmritiSettings {
         VALID_TEMPLATES.has(parsed.defaultSketchTemplate)
           ? parsed.defaultSketchTemplate
           : DEFAULT_SMRITI_SETTINGS.defaultSketchTemplate,
+      sketchDockStyle:
+        parsed.sketchDockStyle && VALID_SKETCH_DOCKS.has(parsed.sketchDockStyle)
+          ? parsed.sketchDockStyle
+          : DEFAULT_SMRITI_SETTINGS.sketchDockStyle,
+      sketchAutoAlignShapes:
+        typeof parsed.sketchAutoAlignShapes === "boolean"
+          ? parsed.sketchAutoAlignShapes
+          : DEFAULT_SMRITI_SETTINGS.sketchAutoAlignShapes,
+      enableNoteContextMenu:
+        typeof parsed.enableNoteContextMenu === "boolean"
+          ? parsed.enableNoteContextMenu
+          : DEFAULT_SMRITI_SETTINGS.enableNoteContextMenu,
       workbenchShowGrid:
         typeof parsed.workbenchShowGrid === "boolean"
           ? parsed.workbenchShowGrid

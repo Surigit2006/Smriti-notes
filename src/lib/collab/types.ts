@@ -22,6 +22,7 @@ export type CollabThreadStatus = "OPEN" | "RESOLVED";
 
 export interface CollabAnchorData {
   blockId?: string;
+  threadId?: string;
   cardId?: string;
   cardTitle?: string;
   quoteText?: string;
@@ -29,6 +30,8 @@ export interface CollabAnchorData {
   worldY?: number;
   pinNumber?: number;
   surface?: "page" | "sketchbook" | "workbench";
+  gifUrl?: string;
+  gifTitle?: string;
 }
 
 export interface CollaboratorDTO {

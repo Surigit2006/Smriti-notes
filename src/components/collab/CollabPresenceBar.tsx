@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Globe, Lock, MessageSquare, Users } from "lucide-react";
+import { Globe, Lock, MessageSquare, Share2, Users } from "lucide-react";
 import { useOptionalCollab } from "./CollabContext";
 import { roleLabel } from "@/lib/collab/types";
 
@@ -24,6 +24,7 @@ export function CollabPresenceBar({ compact = false }: CollabPresenceBarProps) {
     isSharedOrPublic,
     canManageSharingDoc,
     pendingRequestsCount,
+    unreadMessagesCount,
     chatOpen,
     toggleChat,
     setShareOpen,
@@ -39,10 +40,6 @@ export function CollabPresenceBar({ compact = false }: CollabPresenceBarProps) {
   );
   const visibleAvatars = uniqueRemote.slice(0, 3);
   const overflowCount = Math.max(0, uniqueRemote.length - 3);
-
-  const openThreadsCount = (snapshot?.messages ?? []).filter(
-    (m) => !m.threadRootId && !m.deletedAt && m.status === "OPEN",
-  ).length;
 
   return (
     <div
@@ -122,13 +119,11 @@ export function CollabPresenceBar({ compact = false }: CollabPresenceBarProps) {
         ) : isSharedOrPublic || uniqueRemote.length > 0 ? (
           <Users className="h-3.5 w-3.5 text-[var(--accent)]" />
         ) : (
-          <Lock className="h-3.5 w-3.5 text-[var(--muted)]" />
+          <Share2 className="h-3.5 w-3.5 text-[var(--muted-strong)]" />
         )}
-        {!compact && (
-          <span className="hidden sm:inline">
-            {isPublic ? "Public" : "Share"}
-          </span>
-        )}
+        <span className={compact ? "hidden sm:inline" : "inline"}>
+          {isPublic ? "Public" : "Share"}
+        </span>
         {canManageSharingDoc && pendingRequestsCount > 0 && (
           <span
             data-testid="collab-pending-requests-badge"
@@ -156,12 +151,13 @@ export function CollabPresenceBar({ compact = false }: CollabPresenceBarProps) {
         >
           <MessageSquare className="h-3.5 w-3.5" />
           {!compact && <span className="hidden md:inline">Chat</span>}
-          {openThreadsCount > 0 && (
+          {unreadMessagesCount > 0 && (
             <span
               data-testid="collab-chat-count"
+              aria-label={`${unreadMessagesCount} unread messages`}
               className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-semibold text-[var(--accent-foreground)]"
             >
-              {openThreadsCount > 99 ? "99+" : openThreadsCount}
+              {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
             </span>
           )}
         </button>

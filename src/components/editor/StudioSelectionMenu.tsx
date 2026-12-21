@@ -451,8 +451,11 @@ export function StudioSelectionMenu({
                   .textBetween(from, to, " ")
                   .trim()
                   .slice(0, 120);
+                const threadId = crypto.randomUUID();
+                editor.chain().focus().setCommentAnchor(threadId).run();
                 collab.openThreadComposer("TEXT_RANGE", {
                   quoteText,
+                  threadId,
                   surface: "page",
                 });
                 onClose();

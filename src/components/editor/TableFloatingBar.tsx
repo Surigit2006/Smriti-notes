@@ -64,7 +64,7 @@ export default function TableFloatingBar({ editor }: TableFloatingBarProps) {
   return (
     <div
       onMouseDown={(e) => e.preventDefault()}
-      className="sticky top-2 z-20 mx-auto mb-2 flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1 shadow-md backdrop-blur-md"
+      className="sticky top-2 z-20 mx-auto mb-2 hidden w-fit max-w-full flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1 shadow-md backdrop-blur-md lg:flex"
     >
       <button
         type="button"

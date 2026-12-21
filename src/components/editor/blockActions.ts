@@ -1,5 +1,7 @@
 import type { Editor } from "@tiptap/react";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { DOMParser as PMDOMParser, DOMSerializer, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { closeHistory } from "@tiptap/pm/history";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import {
   NodeSelection,
   TextSelection,
@@ -22,11 +24,17 @@ export const TURN_INTO_OPTION_IDS = new Set([
   "h1",
   "h2",
   "h3",
+  "h4",
   "bulletList",
   "orderedList",
   "taskList",
+  "toggle",
   "codeBlock",
   "blockquote",
+  "callout",
+  "mathBlock",
+  "columns",
+  "columns3",
 ]);
 
 export const CONVERTIBLE_BLOCK_TYPES = new Set([
@@ -35,8 +43,11 @@ export const CONVERTIBLE_BLOCK_TYPES = new Set([
   "bulletList",
   "orderedList",
   "taskList",
+  "toggleBlock",
   "blockquote",
+  "calloutBlock",
   "codeBlock",
+  "pageBlock",
 ]);
 
 export const BLOCK_TEXT_COLORS = [
@@ -154,6 +165,10 @@ export function getBlockTypeLabel(node: ProseMirrorNode): string {
       return "Columns";
     case "tocBlock":
       return "Table of Contents";
+    case "mathBlock":
+      return "Equation";
+    case "fileAttachment":
+      return "File";
     case "pageBlock":
       return "Page";
     default:
@@ -219,7 +234,122 @@ export function applyTurnIntoOption(
     }
   }
 
+  const blockText = info.node.textContent.trim();
+  if (option.id === "mathBlock") {
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: info.pos, to: info.endPos })
+      .insertBlockMath(blockText || "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}")
+      .run();
+    return true;
+  }
+
+  if (option.id === "toggle") {
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: info.pos, to: info.endPos })
+      .setToggleBlock({ summary: blockText || "Toggle section", open: true })
+      .run();
+    return true;
+  }
+
   option.apply(editor);
+  return true;
+}
+
+/**
+ * Dispatches `tr` as a standalone undo/redo step across both ProseMirror History
+ * (offline) and Yjs UndoManager (signed-in collaboration), preventing merge with adjacent typing.
+ */
+export function dispatchIsolatedUndoableTransform(
+  editor: Editor,
+  tr: Transaction,
+): void {
+  try {
+    yUndoPluginKey.getState(editor.state)?.undoManager?.stopCapturing();
+  } catch {
+    // Ignore when collaboration plugin is inactive
+  }
+  closeHistory(tr);
+  editor.view.dispatch(tr.scrollIntoView());
+  try {
+    yUndoPluginKey.getState(editor.state)?.undoManager?.stopCapturing();
+  } catch {
+    // Ignore when collaboration plugin is inactive
+  }
+}
+
+/**
+ * Clears Yjs UndoManager stack right after initial document hydration so Ctrl+Z never empties a newly loaded note.
+ */
+export function clearCollabUndoHistory(editor: Editor): void {
+  try {
+    yUndoPluginKey.getState(editor.state)?.undoManager?.clear();
+  } catch {
+    // Ignore when collaboration plugin is inactive
+  }
+}
+
+/**
+ * Serializes a single top-level ProseMirror block node into clean HTML.
+ */
+export function serializeBlockNodeToHtml(
+  editor: Editor,
+  node: ProseMirrorNode,
+): string {
+  if (typeof document === "undefined") {
+    return node.textContent ? `<p>${node.textContent}</p>` : "";
+  }
+  const wrapper = document.createElement("div");
+  const serializer = DOMSerializer.fromSchema(editor.state.schema);
+  wrapper.appendChild(serializer.serializeNode(node));
+  return wrapper.innerHTML.trim();
+}
+
+/**
+ * Unwraps a `pageBlock` at `blockPos` inline into real content blocks from the target page
+ * in a single transaction, optionally converting the unwrapped content into `option`.
+ */
+export function unwrapPageBlockWithOption(
+  editor: Editor,
+  blockPos: number,
+  targetHtml: string,
+  fallbackTitle: string,
+  option?: BlockInsertOption,
+): boolean {
+  const info = getTopLevelBlockInfo(editor.state.doc, blockPos);
+  if (!info || info.node.type.name !== "pageBlock") return false;
+  if (typeof document === "undefined") return false;
+
+  const trimmed = targetHtml.trim();
+  const safeFallback = fallbackTitle
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const html = trimmed || `<p>${safeFallback || "Subpage"}</p>`;
+
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = html;
+  const parsedDoc = PMDOMParser.fromSchema(editor.state.schema).parse(wrapper);
+
+  const tr = editor.state.tr;
+  if (parsedDoc.content.childCount > 0) {
+    tr.replaceWith(info.pos, info.endPos, parsedDoc.content);
+  } else {
+    const p = editor.state.schema.nodes.paragraph?.create();
+    if (!p) return false;
+    tr.replaceWith(info.pos, info.endPos, p);
+  }
+
+  selectInsideBlock(tr, info.pos);
+  dispatchIsolatedUndoableTransform(editor, tr);
+  editor.view.focus();
+
+  if (option && option.id !== "paragraph") {
+    applyTurnIntoOption(editor, info.pos, option);
+  }
   return true;
 }
 

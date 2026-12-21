@@ -18,6 +18,7 @@ model User {
 
   sessions          Session[]
   accounts          Account[]
+  workspaces        Workspace[]
   folders           Folder[]
   notes             Note[]
   stickyNotes       StickyNote[]
@@ -73,10 +74,31 @@ model Verification {
   @@index([identifier])
 }
 
+model Workspace {
+  id              String    @id
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name            String
+  icon            String?
+  isDefault       Boolean   @default(false)
+  createdAt       DateTime
+  updatedAt       DateTime
+  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  deletedAt       DateTime?
+
+  folders     Folder[]
+  notes       Note[]
+  stickyNotes StickyNote[]
+
+  @@index([userId, serverUpdatedAt])
+}
+
 model Folder {
   id              String          @id
   userId          String
   user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId     String?
+  workspace       Workspace?      @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   name            String
   isTrashed       Boolean         @default(false)
   isPrivate       Boolean         @default(true)
@@ -91,6 +113,7 @@ model Folder {
   collaborators FolderCollaborator[]
 
   @@index([userId, serverUpdatedAt])
+  @@index([userId, workspaceId])
 }
 
 model FolderCollaborator {
@@ -152,6 +175,8 @@ model Note {
   id                  String          @id
   userId              String
   user                User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId         String?
+  workspace           Workspace?      @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   folderId            String?
   folder              Folder?         @relation(fields: [folderId], references: [id], onDelete: SetNull)
   parentId            String?
@@ -194,6 +219,7 @@ model Note {
   collabAuditLogs CollabAuditLog[]
 
   @@index([userId, serverUpdatedAt])
+  @@index([userId, workspaceId])
   @@index([userId, folderId])
   @@index([userId, parentId])
 }
@@ -322,18 +348,21 @@ model CollabAuditLog {
 }
 
 model StickyNote {
-  id              String    @id
+  id              String     @id
   userId          String
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  content         String    @default("")
-  color           String    @default("amber")
-  isPinned        Boolean   @default(false)
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId     String?
+  workspace       Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  content         String     @default("")
+  color           String     @default("amber")
+  isPinned        Boolean    @default(false)
   createdAt       DateTime
   updatedAt       DateTime
-  serverUpdatedAt DateTime  @default(now()) @updatedAt
+  serverUpdatedAt DateTime   @default(now()) @updatedAt
   deletedAt       DateTime?
 
   @@index([userId, serverUpdatedAt])
+  @@index([userId, workspaceId])
 }
 
 model Asset {

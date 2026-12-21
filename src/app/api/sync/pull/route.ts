@@ -82,6 +82,7 @@ export async function GET(request: Request) {
   };
 
   const [
+    workspaceRows,
     folderRows,
     sharedFolderRows,
     ownedNoteRows,
@@ -91,6 +92,7 @@ export async function GET(request: Request) {
     stickyRows,
     ownedAssetRows,
   ] = await Promise.all([
+    prisma.workspace.findMany({ where, orderBy: { serverUpdatedAt: "asc" } }),
     prisma.folder.findMany({ where, orderBy: { serverUpdatedAt: "asc" } }),
     directSharedFolderIds.length > 0
       ? prisma.folder.findMany({
@@ -293,10 +295,22 @@ export async function GET(request: Request) {
   const assetRows = Array.from(combinedAssetsMap.values());
 
   const response: SyncPullResponse = {
+    workspaces: workspaceRows
+      .filter((row) => row.deletedAt === null)
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        icon: row.icon,
+        isDefault: row.isDefault,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        serverUpdatedAt: row.serverUpdatedAt.toISOString(),
+      })),
     folders: allFolders
       .filter((row) => row.deletedAt === null)
       .map((row) => ({
         id: row.id,
+        workspaceId: row.userId === user.id ? row.workspaceId : null,
         name: row.name,
         isTrashed: row.isTrashed,
         isPrivate: row.isPrivate,
@@ -335,6 +349,7 @@ export async function GET(request: Request) {
           isLocked: row.isLocked,
           isPublic: row.isPublic,
           isSharedOrPublic: noteSharedOrPublic,
+          workspaceId: row.userId === user.id ? row.workspaceId : null,
           folderId: row.userId === user.id ? row.folderId : null,
           parentId: row.parentId,
           title: row.title,
@@ -357,6 +372,7 @@ export async function GET(request: Request) {
       .filter((row) => row.deletedAt === null)
       .map((row) => ({
         id: row.id,
+        workspaceId: row.workspaceId,
         content: row.content,
         color: row.color,
         isPinned: row.isPinned,
@@ -377,6 +393,9 @@ export async function GET(request: Request) {
         serverUpdatedAt: row.serverUpdatedAt.toISOString(),
       })),
     deleted: {
+      workspaces: workspaceRows
+        .filter((row) => row.deletedAt !== null)
+        .map((row) => row.id),
       folders: allFolders
         .filter((row) => row.deletedAt !== null)
         .map((row) => row.id),

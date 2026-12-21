@@ -42,8 +42,8 @@ export function buildSlashMenuItems(includeSubpages = false): SlashMenuItem[] {
     },
     {
       id: "sketchbookSubpage",
-      label: "Sketchbook subpage",
-      keywords: "sketchbook subpage canvas draw",
+      label: "Sketch page",
+      keywords: "sketchbook sketch page subpage canvas draw",
       icon: PenTool,
       subpageKind: "sketchbook",
       run: (editor, range) => {

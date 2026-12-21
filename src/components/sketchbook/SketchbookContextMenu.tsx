@@ -11,13 +11,17 @@ import {
   CopyPlus,
   Download,
   ImagePlus,
+  Paperclip,
   Pencil,
   RotateCcw,
+  Sparkles,
+  StickyNote,
   Trash2,
   Type,
 } from "lucide-react";
 
 import type {
+  ScrapbookClipVariant,
   SketchbookPaperTemplate,
   WorkbenchCard,
   WorkbenchStroke,
@@ -40,6 +44,7 @@ interface SketchbookContextMenuProps {
   isDark: boolean;
   onClose: () => void;
   onAddTextAt: (x: number, y: number) => void;
+  onAddClippingAt?: (x: number, y: number, variant: ScrapbookClipVariant) => void;
   onInsertImage: () => void;
   onChangeTemplate: (template: SketchbookPaperTemplate) => void;
   onPasteAt: (x: number, y: number) => void;
@@ -47,6 +52,7 @@ interface SketchbookContextMenuProps {
   onResetView: () => void;
   onClearCanvas: () => void;
   onEditTextStroke: (stroke: WorkbenchStroke) => void;
+  onAlignStrokeToShape?: (stroke: WorkbenchStroke) => void;
   onCopyStroke: (stroke: WorkbenchStroke) => void;
   onDuplicateStroke: (stroke: WorkbenchStroke) => void;
   onRecolorStroke: (strokeId: string, color: string) => void;
@@ -81,6 +87,7 @@ export function SketchbookContextMenu({
   isDark,
   onClose,
   onAddTextAt,
+  onAddClippingAt,
   onInsertImage,
   onChangeTemplate,
   onPasteAt,
@@ -88,6 +95,7 @@ export function SketchbookContextMenu({
   onResetView,
   onClearCanvas,
   onEditTextStroke,
+  onAlignStrokeToShape,
   onCopyStroke,
   onDuplicateStroke,
   onRecolorStroke,
@@ -170,6 +178,35 @@ export function SketchbookContextMenu({
           </span>
         </button>
 
+        {onAddClippingAt && (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                run(() => onAddClippingAt(target.worldX, target.worldY, "clipped-note"))
+              }
+              className={itemClass}
+            >
+              <span className="flex items-center gap-2.5">
+                <Paperclip className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Add clipped quick note</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                run(() => onAddClippingAt(target.worldX, target.worldY, "torn-paper"))
+              }
+              className={itemClass}
+            >
+              <span className="flex items-center gap-2.5">
+                <StickyNote className="h-3.5 w-3.5 text-amber-500" />
+                <span>Add torn paper clipping</span>
+              </span>
+            </button>
+          </>
+        )}
+
         <button
           type="button"
           onClick={() => run(onInsertImage)}
@@ -251,7 +288,7 @@ export function SketchbookContextMenu({
             >
               <span className="flex items-center gap-2.5">
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>Clear sketchbook</span>
+                <span>Clear sketch page</span>
               </span>
             </button>
           </>
@@ -267,12 +304,19 @@ export function SketchbookContextMenu({
       >
         <span className="flex items-center gap-2.5">
           <Trash2 className="h-3.5 w-3.5" />
-          <span>Remove image</span>
+          <span>
+            {target.card.type === "note" ? "Remove clipping" : "Remove image"}
+          </span>
         </span>
       </button>
     );
   } else {
     const stroke = target.stroke;
+    const isFreehand =
+      stroke.tool === "pen" ||
+      stroke.tool === "fountain" ||
+      stroke.tool === "pencil" ||
+      stroke.tool === "brush";
     body = (
       <>
         {stroke.tool === "text" && (
@@ -285,6 +329,22 @@ export function SketchbookContextMenu({
               <span className="flex items-center gap-2.5">
                 <Pencil className="h-3.5 w-3.5 text-[var(--muted)]" />
                 <span>Edit text</span>
+              </span>
+            </button>
+            <div className="my-1 border-t border-[var(--border)]" />
+          </>
+        )}
+
+        {isFreehand && onAlignStrokeToShape && (
+          <>
+            <button
+              type="button"
+              onClick={() => run(() => onAlignStrokeToShape(stroke))}
+              className={itemClass}
+            >
+              <span className="flex items-center gap-2.5">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Auto-align to shape</span>
               </span>
             </button>
             <div className="my-1 border-t border-[var(--border)]" />

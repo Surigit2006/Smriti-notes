@@ -9,7 +9,6 @@ import {
   Home,
   LayoutGrid,
   Library,
-  PenTool,
   Plus,
   Search,
   StickyNote,
@@ -26,6 +25,7 @@ import type {
 } from "@/database/dexie";
 import { getAllLocalAssets } from "@/database/assets";
 import { useIsMounted } from "@/hooks/useIsMounted";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import { getFileTypeMeta } from "@/components/workbench/fileTypeIcons";
 import {
   downloadLocalAsset,
@@ -53,7 +53,7 @@ type SearchCategory =
 const CATEGORIES: Array<{ id: SearchCategory; label: string }> = [
   { id: "all", label: "All" },
   { id: "pages", label: "Pages" },
-  { id: "sketchbooks", label: "Sketchbooks" },
+  { id: "sketchbooks", label: "Sketch Pages" },
   { id: "workbenches", label: "Workbenches" },
   { id: "files", label: "Files" },
   { id: "collections", label: "Collections" },
@@ -179,7 +179,7 @@ function SearchDialogInner({
         if (category === "pages" && isSketch) continue;
         if (category === "sketchbooks" && !isSketch) continue;
 
-        const defaultTitle = isSketch ? "Untitled Sketchbook" : "Untitled Page";
+        const defaultTitle = isSketch ? "Untitled Sketch Page" : "Untitled Page";
         const title = note.title?.trim() || defaultTitle;
         const body = isSketch
           ? getSketchbookSearchText(note)
@@ -196,7 +196,7 @@ function SearchDialogInner({
 
         list.push({
           id: `${isSketch ? "sketchbook" : "page"}:${note.id}`,
-          group: isSketch ? "Sketchbooks" : "Pages",
+          group: isSketch ? "Sketch Pages" : "Pages",
           title,
           subtitle: isSketch
             ? getMatchSnippet(body, q) ||
@@ -204,9 +204,9 @@ function SearchDialogInner({
             : getMatchSnippet(body, q) ||
               folderName ||
               formatRelativeTime(note.updatedAt ?? note.createdAt),
-          badge: folderName ?? (isSketch ? "Sketchbook" : "Page"),
+          badge: folderName ?? (isSketch ? "Sketch Page" : "Page"),
           icon: isSketch ? (
-            <PenTool className="h-4 w-4 text-[var(--accent)]" />
+            <SketchPageIcon size={16} className="text-[var(--accent)]" />
           ) : (
             <FileText className="h-4 w-4 text-[var(--muted)]" />
           ),
@@ -353,7 +353,7 @@ function SearchDialogInner({
       }
     }
 
-    // 5. Sticky Notes
+    // 5. Quick Notes
     if (include("stickies")) {
       const limit = q ? 15 : 4;
       let count = 0;
@@ -363,10 +363,10 @@ function SearchDialogInner({
         if (q && !text.toLowerCase().includes(q)) continue;
         list.push({
           id: `sticky:${sticky.id}`,
-          group: "Sticky Notes",
-          title: text ? getMatchSnippet(text, q) : "Empty sticky note",
-          subtitle: sticky.isPinned ? "Pinned on Home" : "Home sticky note",
-          badge: "Sticky",
+          group: "Quick Notes",
+          title: text ? getMatchSnippet(text, q) : "Empty quick note",
+          subtitle: sticky.isPinned ? "Pinned on Home" : "Home quick note",
+          badge: "Quick Note",
           icon: <StickyNote className="h-4 w-4 text-amber-500" />,
           onSelect: () => {
             onOpenHome();
@@ -400,9 +400,9 @@ function SearchDialogInner({
           ? [
               {
                 id: "action:new-sketchbook",
-                title: "Create New Sketchbook",
-                keywords: "new sketchbook draw canvas sketch note",
-                icon: <PenTool className="h-4 w-4 text-[var(--accent)]" />,
+                title: "Create New Sketch Page",
+                keywords: "new sketchbook sketch page draw canvas sketch note",
+                icon: <SketchPageIcon size={16} className="text-[var(--accent)]" />,
                 run: () => {
                   onNewSketchbook();
                   onClose();
@@ -567,7 +567,7 @@ function SearchDialogInner({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Search pages, sketchbooks, workbenches, files, stickies..."
+            placeholder="Search pages, sketch pages, workbenches, files, stickies..."
             aria-label="Search anything"
             className="min-w-0 flex-1 bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--muted)] focus:outline-none"
           />

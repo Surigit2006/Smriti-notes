@@ -15,7 +15,13 @@ import {
   createDefaultSketchbookData,
   serializeSketchbookData,
 } from "@/lib/sketchbookHelpers";
-import { isEmptyUntitledNote } from "@/lib/noteNaming";
+import {
+  deriveTitleFromNoteContent,
+  deriveTitleFromSketchbook,
+  hasNoteData,
+  isEmptyUntitledNote,
+  isUntitledPlaceholder,
+} from "@/lib/noteNaming";
 
 type NoteChanges = Partial<
   Pick<
@@ -78,17 +84,27 @@ export async function createLocalNote(
   parentId: string | null = null,
   options?: {
     id?: string;
+    workspaceId?: string | null;
     kind?: NoteKind;
+    icon?: string | null;
+    cover?: string | null;
     sketchbookMode?: SketchbookMode;
     sketchbookData?: string;
   },
 ): Promise<LocalNote> {
   let resolvedFolderId = folderId;
+  let resolvedWorkspaceId = options?.workspaceId ?? null;
 
-  if (parentId !== null) {
-    const parent = await requireNote(parentId);
-    if (parent.isTrashed) {
+  let resolvedParentId = parentId;
+  if (resolvedParentId !== null) {
+    const parent = await db.notes.get(resolvedParentId);
+    if (parent?.isTrashed) {
       throw new Error("Cannot create a subpage inside a trashed page.");
+    }
+    if (!parent) {
+      resolvedParentId = null;
+    } else if (resolvedWorkspaceId === null) {
+      resolvedWorkspaceId = parent.workspaceId ?? null;
     }
     // Subpages belong strictly to their parent page, not directly to a collection folder.
     resolvedFolderId = null;
@@ -98,6 +114,9 @@ export async function createLocalNote(
     const folder = await requireFolder(resolvedFolderId);
     if (folder.isTrashed) {
       throw new Error("Cannot create a note in a trashed folder.");
+    }
+    if (resolvedWorkspaceId === null) {
+      resolvedWorkspaceId = folder.workspaceId ?? null;
     }
   }
 
@@ -111,6 +130,44 @@ export async function createLocalNote(
         )
       : undefined;
 
+  let resolvedTitle = title.trim();
+  const candidateForCheck: Pick<
+    LocalNote,
+    "title" | "kind" | "content" | "sketchbookData" | "icon" | "cover"
+  > = {
+    title: resolvedTitle,
+    kind,
+    content,
+    ...(options?.icon !== undefined ? { icon: options.icon } : {}),
+    ...(options?.cover !== undefined ? { cover: options.cover } : {}),
+    ...(sketchbookData !== undefined ? { sketchbookData } : {}),
+  };
+
+  if (isUntitledPlaceholder(resolvedTitle) && hasNoteData(candidateForCheck)) {
+    const derived =
+      kind === "sketchbook"
+        ? deriveTitleFromSketchbook(
+            sketchbookData,
+            options?.sketchbookMode ?? "notebook",
+            timestamp,
+          )
+        : deriveTitleFromNoteContent(content);
+    if (derived && !isUntitledPlaceholder(derived)) {
+      resolvedTitle = derived;
+    } else if (options?.icon?.trim()) {
+      resolvedTitle = "Icon Page";
+    } else if (options?.cover?.trim()) {
+      resolvedTitle = "Covered Page";
+    }
+  }
+
+  if (
+    isEmptyUntitledNote({ ...candidateForCheck, title: resolvedTitle }) ||
+    isUntitledPlaceholder(resolvedTitle)
+  ) {
+    throw new Error("Cannot create an untitled note without a title or data.");
+  }
+
   let createdNote!: LocalNote;
 
   await db.transaction("rw", [db.notes, db.syncOutbox, db.syncMeta], async () => {
@@ -118,11 +175,14 @@ export async function createLocalNote(
     createdNote = {
       id: options?.id ?? crypto.randomUUID(),
       ownerId,
+      workspaceId: resolvedWorkspaceId,
       folderId: resolvedFolderId,
-      parentId,
-      title,
+      parentId: resolvedParentId,
+      title: resolvedTitle,
       content,
       kind,
+      ...(options?.icon !== undefined ? { icon: options.icon } : {}),
+      ...(options?.cover !== undefined ? { cover: options.cover } : {}),
       ...(sketchbookData !== undefined ? { sketchbookData } : {}),
       isPinned: false,
       isTrashed: false,
@@ -208,6 +268,37 @@ export async function updateLocalNote(
   });
 
   notifyOutboxChanged();
+}
+
+/**
+ * Restores a previously deleted owned subpage snapshot cleanly (used by Undo after subpage removal).
+ */
+export async function restoreLocalNoteSnapshot(
+  snapshot: LocalNote,
+): Promise<LocalNote> {
+  const timestamp = now();
+  const restored: LocalNote = {
+    ...snapshot,
+    isTrashed: false,
+    trashedAt: null,
+    trashedWithFolderId: null,
+    updatedAt: timestamp,
+    syncStatus: "pending",
+  };
+
+  await db.transaction("rw", [db.notes, db.syncOutbox], async () => {
+    await db.notes.put(restored);
+    await enqueueSyncMutation(
+      "note",
+      restored.id,
+      "upsert",
+      toSyncNotePayload(restored),
+      timestamp,
+    );
+  });
+
+  notifyOutboxChanged();
+  return restored;
 }
 
 export async function openLocalNote(id: string): Promise<LocalNote> {
@@ -492,52 +583,6 @@ export async function moveLocalNoteToFolder(
   });
 }
 
-export async function purgeEmptyUntitledNotes(
-  candidateIds?: string[],
-): Promise<string[]> {
-  const timestamp = now();
-  const deletedIds: string[] = [];
-
-  await db.transaction("rw", [db.notes, db.assets, db.syncOutbox], async () => {
-    const allNotes = await db.notes.toArray();
-    const candidates = candidateIds
-      ? allNotes.filter((n) => candidateIds.includes(n.id))
-      : allNotes;
-
-    const candidateSet = new Set(candidates.map((n) => n.id));
-    const keptIds = new Set(
-      allNotes
-        .filter((n) => !candidateSet.has(n.id) || !isEmptyUntitledNote(n))
-        .map((n) => n.id),
-    );
-
-    const noteById = new Map(allNotes.map((n) => [n.id, n]));
-    const protectedIds = new Set<string>(keptIds);
-    for (const keptId of keptIds) {
-      let cur = noteById.get(keptId);
-      const visited = new Set<string>();
-      while (cur?.parentId && !visited.has(cur.id)) {
-        visited.add(cur.id);
-        protectedIds.add(cur.parentId);
-        cur = noteById.get(cur.parentId);
-      }
-    }
-
-    const toPurge = candidates.filter((n) => !protectedIds.has(n.id));
-    for (const note of toPurge) {
-      await db.assets.where("noteId").equals(note.id).delete();
-      await db.notes.delete(note.id);
-      await enqueueSyncMutation("note", note.id, "delete", null, timestamp);
-      deletedIds.push(note.id);
-    }
-  });
-
-  if (deletedIds.length > 0) {
-    notifyOutboxChanged();
-  }
-  return deletedIds;
-}
-
 export async function getNotesInFolder(
   folderId: string,
 ): Promise<LocalNote[]> {
@@ -551,6 +596,7 @@ export async function getNotesInFolder(
 
 export async function createLocalFolder(
   name: string,
+  workspaceId: string | null = null,
 ): Promise<LocalFolder> {
   const trimmedName = name.trim();
   if (!trimmedName) throw new Error("Folder name cannot be empty.");
@@ -558,7 +604,9 @@ export async function createLocalFolder(
   const existingFolders = await getLocalFolders();
   if (
     existingFolders.some(
-      (folder) => folder.name.toLowerCase() === trimmedName.toLowerCase(),
+      (folder) =>
+        (folder.workspaceId ?? null) === workspaceId &&
+        folder.name.toLowerCase() === trimmedName.toLowerCase(),
     )
   ) {
     throw new Error("A folder with this name already exists.");
@@ -575,6 +623,7 @@ export async function createLocalFolder(
       folder = {
         id: crypto.randomUUID(),
         ownerId,
+        workspaceId,
         name: trimmedName,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -622,6 +671,7 @@ export async function renameLocalFolder(
     folders.some(
       (item) =>
         item.id !== id &&
+        (item.workspaceId ?? null) === (folder.workspaceId ?? null) &&
         item.name.toLowerCase() === trimmedName.toLowerCase(),
     )
   ) {

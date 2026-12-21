@@ -9,10 +9,18 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { defaultThemeId, getThemeById, themes } from "@/themes/themes";
+import {
+  SYSTEM_THEME_ID,
+  defaultThemeId,
+  getThemeById,
+  themes,
+  type SmritiTheme,
+} from "@/themes/themes";
 
 type SmritiThemeContextValue = {
   themeId: string;
+  resolvedTheme: SmritiTheme;
+  prefersDark: boolean;
   setThemeId: (id: string) => void;
   themes: typeof themes;
 };
@@ -22,26 +30,51 @@ const SmritiThemeContext =
 
 const STORAGE_KEY = "smriti-theme";
 
+function isValidStoredTheme(id: string | null): id is string {
+  return Boolean(
+    id && (id === SYSTEM_THEME_ID || themes.some((theme) => theme.id === id)),
+  );
+}
+
 function getInitialThemeId(): string {
   try {
     const savedThemeId = window.localStorage.getItem(STORAGE_KEY);
-
-    if (savedThemeId && themes.some((theme) => theme.id === savedThemeId)) {
+    if (isValidStoredTheme(savedThemeId)) {
       return savedThemeId;
     }
   } catch {
-    // Continue with the default theme if storage is unavailable.
+    // Continue with the default system theme if storage is unavailable.
   }
 
   return defaultThemeId;
 }
 
+function readSystemPrefersDark(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
 
 function ThemeManager({ children }: { children: ReactNode }) {
   const [themeId, setThemeIdState] = useState(getInitialThemeId);
+  const [prefersDark, setPrefersDark] = useState(readSystemPrefersDark);
 
   useEffect(() => {
-    const selectedTheme = getThemeById(themeId);
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => setPrefersDark(e.matches);
+    queueMicrotask(() => setPrefersDark(mq.matches));
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const resolvedTheme = getThemeById(themeId, prefersDark);
+
+  useEffect(() => {
+    const selectedTheme = resolvedTheme;
     const root = document.documentElement;
     const palette = selectedTheme.palette;
     const isTransparent = Boolean(selectedTheme.transparent);
@@ -81,14 +114,16 @@ function ThemeManager({ children }: { children: ReactNode }) {
       root.style.setProperty(name, value);
     });
 
+    root.classList.toggle("dark", isDarkMode);
     root.dataset.theme = selectedTheme.id;
+    root.dataset.themePreference = themeId;
     root.dataset.themeMode = selectedTheme.mode;
     root.dataset.transparent = isTransparent ? "true" : "false";
     root.style.colorScheme = selectedTheme.mode;
-  }, [themeId]);
+  }, [resolvedTheme, themeId]);
 
   const setThemeId = useCallback((id: string) => {
-    if (!themes.some((theme) => theme.id === id)) return;
+    if (!isValidStoredTheme(id)) return;
 
     setThemeIdState(id);
 
@@ -100,7 +135,9 @@ function ThemeManager({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <SmritiThemeContext.Provider value={{ themeId, setThemeId, themes }}>
+    <SmritiThemeContext.Provider
+      value={{ themeId, resolvedTheme, prefersDark, setThemeId, themes }}
+    >
       {children}
     </SmritiThemeContext.Provider>
   );

@@ -13,8 +13,9 @@ import {
   FilePlus2,
   FileText,
   Link2,
-  PenTool,
+  Trash2,
 } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 
 import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
 import { extractConnectedPageIds } from "@/lib/noteNaming";
@@ -33,6 +34,7 @@ interface NotionPagesMenuProps {
     title?: string,
     options?: { openAfterCreate?: boolean; kind?: NoteKind },
   ) => Promise<LocalNote | null>;
+  onDeleteSubpage?: (noteId: string) => void | Promise<void>;
 }
 
 interface SubpageEntry {
@@ -52,7 +54,7 @@ function PageIcon({ note }: { note: LocalNote }) {
     );
   }
   if (isSketchbookNote(note)) {
-    return <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />;
+    return <SketchPageIcon size={14} className="shrink-0 text-[var(--accent)]" />;
   }
   return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />;
 }
@@ -60,7 +62,7 @@ function PageIcon({ note }: { note: LocalNote }) {
 function getPageTitle(note: LocalNote): string {
   return (
     note.title?.trim() ||
-    (isSketchbookNote(note) ? "Sketchbook" : "Untitled")
+    (isSketchbookNote(note) ? "Sketch Page" : "Untitled")
   );
 }
 
@@ -71,6 +73,7 @@ export function NotionPagesMenu({
   compact = false,
   onOpenNoteById,
   onCreateSubpage,
+  onDeleteSubpage,
 }: NotionPagesMenuProps) {
   const showItemCounts =
     useOptionalSmritiSettings()?.settings.showItemCounts ?? false;
@@ -465,52 +468,73 @@ export function NotionPagesMenu({
                         const isCurrent = item.id === currentNote.id;
 
                         return (
-                          <button
+                          <div
                             key={`${item.id}-${isConnected ? "conn" : "sub"}`}
-                            type="button"
-                            onMouseEnter={(e) => {
-                              const rowRect =
-                                e.currentTarget.getBoundingClientRect();
-                              if (hasKids) {
-                                setActivePath((prev) => [
-                                  ...prev.slice(0, col.level),
-                                  item.id,
-                                ]);
-                                setColumnTops((prev) => ({
-                                  ...prev,
-                                  [col.level + 1]: Math.max(
-                                    12,
-                                    rowRect.top - 30,
-                                  ),
-                                }));
-                              } else {
-                                setActivePath((prev) => prev.slice(0, col.level));
-                              }
-                            }}
-                            onClick={() => {
-                              clearHoverTimers();
-                              setOpen(false);
-                              onOpenNoteById?.(item.id);
-                            }}
-                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                            className={`group flex w-full items-center gap-1 rounded-lg pr-1 transition-colors ${
                               isActiveInPath || isCurrent
-                                ? "bg-[var(--active)] font-medium text-[var(--foreground)]"
+                                ? "bg-[var(--active)] text-[var(--foreground)]"
                                 : "text-[var(--foreground)] hover:bg-[var(--hover)]"
                             }`}
                           >
-                            <PageIcon note={item} />
-                            <span className="min-w-0 flex-1 truncate">
-                              {getPageTitle(item)}
-                            </span>
-                            {isConnected && (
-                              <span title="Connected page link">
-                                <Link2 className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                            <button
+                              type="button"
+                              onMouseEnter={(e) => {
+                                const rowRect =
+                                  e.currentTarget.getBoundingClientRect();
+                                if (hasKids) {
+                                  setActivePath((prev) => [
+                                    ...prev.slice(0, col.level),
+                                    item.id,
+                                  ]);
+                                  setColumnTops((prev) => ({
+                                    ...prev,
+                                    [col.level + 1]: Math.max(
+                                      12,
+                                      rowRect.top - 30,
+                                    ),
+                                  }));
+                                } else {
+                                  setActivePath((prev) => prev.slice(0, col.level));
+                                }
+                              }}
+                              onClick={() => {
+                                clearHoverTimers();
+                                setOpen(false);
+                                onOpenNoteById?.(item.id);
+                              }}
+                              className={`flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-[13px] ${
+                                isActiveInPath || isCurrent ? "font-medium" : ""
+                              }`}
+                            >
+                              <PageIcon note={item} />
+                              <span className="min-w-0 flex-1 truncate">
+                                {getPageTitle(item)}
                               </span>
+                              {isConnected && (
+                                <span title="Connected page link">
+                                  <Link2 className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                                </span>
+                              )}
+                              {hasKids && (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                              )}
+                            </button>
+                            {!isConnected && item.parentId && onDeleteSubpage && (
+                              <button
+                                type="button"
+                                data-testid={`pages-menu-delete-${item.id}`}
+                                title="Delete subpage permanently"
+                                aria-label={`Delete subpage ${getPageTitle(item)}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onDeleteSubpage(item.id);
+                                }}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
                             )}
-                            {hasKids && (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
-                            )}
-                          </button>
+                          </div>
                         );
                       })
                     )}
@@ -563,8 +587,8 @@ export function NotionPagesMenu({
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--accent)] transition-colors hover:bg-[var(--hover)]"
                       >
-                        <PenTool className="h-3.5 w-3.5 shrink-0" />
-                        <span>Add sketchbook</span>
+                        <SketchPageIcon size={14} className="shrink-0" />
+                        <span>Add sketch page</span>
                       </button>
                     </>
                   )}

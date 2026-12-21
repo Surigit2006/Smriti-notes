@@ -2,7 +2,8 @@
 
 import React from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { FileText, LayoutGrid, PenTool } from "lucide-react";
+import { FileText, LayoutGrid } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 import { usePageNavigation } from "./PageNavigationContext";
 
@@ -49,7 +50,7 @@ export default function PageLinkNodeView({
         {isWorkbenchSketchbook(targetNote) ? (
           <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
         ) : isSketchbookNote(targetNote) ? (
-          <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <SketchPageIcon size={14} className="shrink-0 text-[var(--accent)]" />
         ) : (
           <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
         )}

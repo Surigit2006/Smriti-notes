@@ -1,9 +1,24 @@
-export type SyncEntityType = "folder" | "note" | "stickyNote" | "asset";
+export type SyncEntityType =
+  | "workspace"
+  | "folder"
+  | "note"
+  | "stickyNote"
+  | "asset";
 
 export type SyncOperation = "upsert" | "delete";
 
+export interface SyncWorkspacePayload {
+  id: string;
+  name: string;
+  icon?: string | null;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SyncFolderPayload {
   id: string;
+  workspaceId?: string | null;
   name: string;
   isTrashed: boolean;
   isPrivate?: boolean;
@@ -22,6 +37,7 @@ export interface SyncNotePayload {
   isLocked?: boolean;
   isPublic?: boolean;
   isSharedOrPublic?: boolean;
+  workspaceId?: string | null;
   folderId: string | null;
   parentId: string | null;
   title: string;
@@ -41,6 +57,7 @@ export interface SyncNotePayload {
 
 export interface SyncStickyNotePayload {
   id: string;
+  workspaceId?: string | null;
   content: string;
   color: string;
   isPinned: boolean;
@@ -59,6 +76,7 @@ export interface SyncAssetPayload {
 }
 
 export type SyncMutationPayload =
+  | SyncWorkspacePayload
   | SyncFolderPayload
   | SyncNotePayload
   | SyncStickyNotePayload
@@ -96,11 +114,13 @@ export interface SyncPushResponse {
 }
 
 export interface SyncPullResponse {
+  workspaces?: Array<SyncWorkspacePayload & { serverUpdatedAt: string }>;
   folders: Array<SyncFolderPayload & { serverUpdatedAt: string }>;
   notes: Array<SyncNotePayload & { serverUpdatedAt: string }>;
   stickyNotes: Array<SyncStickyNotePayload & { serverUpdatedAt: string }>;
   assets: Array<SyncAssetPayload & { serverUpdatedAt: string }>;
   deleted: {
+    workspaces?: string[];
     folders: string[];
     notes: string[];
     stickyNotes: string[];

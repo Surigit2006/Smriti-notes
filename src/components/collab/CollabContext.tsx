@@ -63,6 +63,7 @@ interface CollabContextValue {
   isSharedOrPublic: boolean;
   collaboratorCount: number;
   pendingRequestsCount: number;
+  unreadMessagesCount: number;
   chatOpen: boolean;
   setChatOpen: (open: boolean) => void;
   toggleChat: () => void;
@@ -140,6 +141,15 @@ function CollabRoomSession({
   const [pendingAnchor, setPendingAnchor] =
     useState<PendingThreadAnchor | null>(null);
   const [requestCanvasPinMode, setRequestCanvasPinMode] = useState(false);
+
+  const lastSeenStorageKey =
+    noteId ? `smriti-chat-last-seen:${user?.id ?? "guest"}:${noteId}` : null;
+  const [lastSeenChatSeq, setLastSeenChatSeq] = useState<number>(() => {
+    if (typeof window === "undefined" || !lastSeenStorageKey) return 0;
+    const raw = window.localStorage.getItem(lastSeenStorageKey);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  });
 
   const jumpHandlerRef = useRef<AnchorJumpHandler | null>(null);
 
@@ -256,6 +266,37 @@ function CollabRoomSession({
   const collaboratorCount = snapshot?.collaboratorCount ?? 0;
   const pendingRequestsCount = snapshot?.pendingRequestsCount ?? 0;
 
+  const isChatVisible = chatOpen && isSharedOrPublic;
+  const allMessages = snapshot?.messages ?? [];
+  const maxMessageSeq = allMessages.reduce(
+    (max, msg) => (!msg.deletedAt && msg.seq > max ? msg.seq : max),
+    0,
+  );
+
+  // Mark incoming messages as read while chat sidebar is open
+  useEffect(() => {
+    if (!isChatVisible || !lastSeenStorageKey) return;
+    if (maxMessageSeq <= lastSeenChatSeq) return;
+    const nextSeq = maxMessageSeq;
+    queueMicrotask(() => {
+      setLastSeenChatSeq((prev) => Math.max(prev, nextSeq));
+      try {
+        window.localStorage.setItem(lastSeenStorageKey, String(nextSeq));
+      } catch {
+        // Ignore quota errors
+      }
+    });
+  }, [isChatVisible, lastSeenStorageKey, lastSeenChatSeq, maxMessageSeq]);
+
+  const unreadMessagesCount = isChatVisible
+    ? 0
+    : allMessages.filter(
+        (m) =>
+          !m.deletedAt &&
+          m.seq > lastSeenChatSeq &&
+          (!user?.id || m.authorId !== user.id),
+      ).length;
+
   const userIdForColor = user?.id ?? client?.clientId ?? "local";
   const userColor = pickCollaboratorColor(userIdForColor);
   const userName = user?.name ?? "You";
@@ -294,7 +335,8 @@ function CollabRoomSession({
         isSharedOrPublic,
         collaboratorCount,
         pendingRequestsCount,
-        chatOpen: chatOpen && isSharedOrPublic,
+        unreadMessagesCount,
+        chatOpen: isChatVisible,
         setChatOpen,
         toggleChat,
         chatTab,

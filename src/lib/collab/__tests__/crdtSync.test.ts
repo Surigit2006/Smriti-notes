@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   applySketchbookDataToYDoc,
+  applyUpdateIfHasNewChanges,
   extractSketchbookDataFromYDoc,
+  getDocMetaMap,
+  getSketchCardsMap,
+  getYjsChangedKeys,
+  mergeCardsPreservingDirty,
   patchDocMetaInYDoc,
   readDocMetaFromYDoc,
 } from "../crdtSchema";
@@ -169,5 +174,83 @@ describe("Collaborative CRDT sync across Page, Sketchbook, and Workboard", () =>
     expect(meta.title).toBe("Team Roadmap");
     expect(meta.icon).toBe("🚀");
     expect(meta.cover).toContain("linear-gradient");
+  });
+
+  it("ignores redundant server CRDT echoes and preserves active local card edits on remote transactions", () => {
+    const doc = new Y.Doc();
+    let remoteTransactions = 0;
+    doc.on("afterTransaction", (tx) => {
+      if (tx.origin === "remote") remoteTransactions += 1;
+    });
+
+    const initial = createDefaultSketchbookData("notebook");
+    initial.cards = [
+      {
+        id: "sticky-1",
+        type: "note",
+        x: 10,
+        y: 20,
+        width: 220,
+        height: 180,
+        title: "",
+        content: "He",
+      },
+    ];
+    applySketchbookDataToYDoc(doc, initial, "local");
+    patchDocMetaInYDoc(doc, { title: "Sk" }, "local");
+
+    // Re-applying the exact state echoed by the server must not trigger a remote transaction
+    const serverEcho = Y.encodeStateAsUpdate(doc);
+    expect(applyUpdateIfHasNewChanges(doc, serverEcho, "remote")).toBe(false);
+    expect(remoteTransactions).toBe(0);
+
+    // Collaborator edits a different card in a remote doc
+    const peerDoc = new Y.Doc();
+    Y.applyUpdate(peerDoc, serverEcho);
+    const peerData = extractSketchbookDataFromYDoc(peerDoc, { x: 0, y: 0, zoom: 1 }, "notebook");
+    peerData.cards.push({
+      id: "sticky-2",
+      type: "note",
+      x: 300,
+      y: 20,
+      width: 220,
+      height: 180,
+      title: "",
+      content: "Peer note",
+    });
+    applySketchbookDataToYDoc(peerDoc, peerData, "local");
+
+    let changedCards: Set<string | null> | null = null;
+    let changedMeta: Set<string | null> | null = null;
+    const txListener = (tx: unknown) => {
+      if ((tx as { origin?: unknown }).origin !== "remote") return;
+      changedCards = getYjsChangedKeys(tx, getSketchCardsMap(doc));
+      changedMeta = getYjsChangedKeys(tx, getDocMetaMap(doc));
+    };
+    doc.on("afterTransaction", txListener);
+
+    const peerUpdate = Y.encodeStateAsUpdate(peerDoc);
+    expect(applyUpdateIfHasNewChanges(doc, peerUpdate, "remote")).toBe(true);
+    expect(remoteTransactions).toBe(1);
+    expect(changedCards).not.toBeNull();
+    expect(changedMeta).toBeNull();
+
+    // Local user has typed further ("Hello") in sticky-1 before 250ms flush
+    const localInProgressCards = [
+      { ...initial.cards[0], content: "Hello" },
+    ];
+    const remoteExtracted = extractSketchbookDataFromYDoc(
+      doc,
+      { x: 0, y: 0, zoom: 1 },
+      "notebook",
+    );
+    const merged = mergeCardsPreservingDirty(
+      remoteExtracted.cards,
+      localInProgressCards,
+      new Set(["sticky-1"]),
+    );
+
+    expect(merged.find((c) => c.id === "sticky-1")?.content).toBe("Hello");
+    expect(merged.find((c) => c.id === "sticky-2")?.content).toBe("Peer note");
   });
 });

@@ -42,6 +42,7 @@ import {
   Bookmark,
 } from "lucide-react";
 import { saveLocalAsset } from "@/database/assets";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import VideoInsertModal from "./VideoInsertModal";
 import BookmarkInsertModal from "./BookmarkInsertModal";
 import { usePageNavigation } from "./PageNavigationContext";
@@ -673,7 +674,7 @@ export default function EditorMoreMenu({
           <MenuItem
             onClick={() => {
               setOpen(false);
-              void onCreateSubpage(currentNoteId, "Untitled Subpage", {
+              void onCreateSubpage(currentNoteId, "", {
                 openAfterCreate: true,
                 kind: "note",
               });
@@ -685,14 +686,14 @@ export default function EditorMoreMenu({
           <MenuItem
             onClick={() => {
               setOpen(false);
-              void onCreateSubpage(currentNoteId, "Untitled Sketchbook", {
+              void onCreateSubpage(currentNoteId, "", {
                 openAfterCreate: true,
                 kind: "sketchbook",
               });
             }}
           >
-            <PenTool size={16} />
-            New sketchbook subpage
+            <SketchPageIcon size={16} />
+            New sketch page
           </MenuItem>
         </>
       )}

@@ -9,7 +9,8 @@ import Superscript from "@tiptap/extension-superscript";
 import Subscript from "@tiptap/extension-subscript";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
-import CodeBlock from "@tiptap/extension-code-block";
+import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import { common, createLowlight } from "lowlight";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import {
   Table,
@@ -43,6 +44,13 @@ import { ColumnItem, ColumnsBlock } from "./extensions/ColumnsBlock";
 import { TocBlock } from "./extensions/TocBlock";
 import { KbdMark } from "./extensions/KbdMark";
 import { TypographyRules } from "./extensions/TypographyRules";
+import { MathInline, MathBlock } from "./extensions/MathExtension";
+import { MentionNode, TagNode } from "./extensions/MentionTagNodes";
+import { CommentAnchorMark } from "./extensions/CommentAnchorMark";
+import { FileAttachmentBlock } from "./extensions/FileAttachmentBlock";
+import { InvisibleCharacters } from "./extensions/InvisibleCharacters";
+import { BlockUniqueId } from "./extensions/BlockUniqueId";
+import { TabIndent } from "./extensions/TabIndent";
 
 // Patch prosemirror-tables known upstream bug (Tiptap Issue #7949 / PR #344)
 // where TableMap throws "RangeError: No cell with offset ... found" when reading irregular tables or selections
@@ -106,11 +114,15 @@ function patchTableMap() {
 patchTableMap();
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-// Code block with a "Copy" button (custom React node view)
-const CopyableCodeBlock = CodeBlock.extend({
+const lowlight = createLowlight(common);
+
+// Code block with lowlight syntax highlighting + Copy/Language NodeView
+const CopyableCodeBlock = CodeBlockLowlight.extend({
   addNodeView() {
     return ReactNodeViewRenderer(CodeBlockView);
   },
+}).configure({
+  lowlight,
 });
 
 const SAFE_CSS_COLOR_RE =
@@ -268,7 +280,9 @@ export function createEditorExtensions(collab?: TiptapCollabConfig | null) {
     mode: "shallowest",
   }),
   Placeholder.configure({
-    includeChildren: true,
+    showOnlyWhenEditable: true,
+    showOnlyCurrent: true,
+    includeChildren: false,
     placeholder: ({ node, editor }) => {
       if (node.type.name === "heading") {
         return `Heading ${Number(node.attrs.level ?? 1)}`;
@@ -299,6 +313,15 @@ export function createEditorExtensions(collab?: TiptapCollabConfig | null) {
   TocBlock,
   KbdMark,
   TypographyRules,
+  MathInline,
+  MathBlock,
+  MentionNode,
+  TagNode,
+  CommentAnchorMark,
+  FileAttachmentBlock,
+  InvisibleCharacters,
+  BlockUniqueId,
+  TabIndent,
   ...(collab
     ? [
         Collaboration.configure({

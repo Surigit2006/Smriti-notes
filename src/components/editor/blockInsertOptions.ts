@@ -1,24 +1,31 @@
 import type { Editor } from "@tiptap/react";
 import {
+  AtSign,
   Bookmark,
   CalendarDays,
   CheckSquare,
   ChevronRightSquare,
   Code2,
   Columns2,
+  Columns3,
   Film,
+  Hash,
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
   Image as ImageIcon,
   List,
   ListOrdered,
   ListTree,
   MessageSquareQuote,
   Minus,
+  Paperclip,
   PenTool,
   Pilcrow,
   Quote,
+  Sigma,
+  Smile,
   Table2,
   type LucideIcon,
 } from "lucide-react";
@@ -75,6 +82,17 @@ export const BLOCK_INSERT_OPTIONS: BlockInsertOption[] = [
       const chain = ed.chain().focus();
       if (range) chain.deleteRange(range);
       chain.setHeading({ level: 3 }).run();
+    },
+  },
+  {
+    id: "h4",
+    label: "Heading 4",
+    keywords: "h4 heading 4 subsection",
+    icon: Heading4,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.setHeading({ level: 4 }).run();
     },
   },
   {
@@ -211,6 +229,17 @@ export const BLOCK_INSERT_OPTIONS: BlockInsertOption[] = [
     },
   },
   {
+    id: "columns3",
+    label: "3 Columns",
+    keywords: "columns 3 layout three grid split",
+    icon: Columns3,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertColumns(3).run();
+    },
+  },
+  {
     id: "toc",
     label: "Table of contents",
     keywords: "toc contents outline headings summary index",
@@ -255,6 +284,63 @@ export const BLOCK_INSERT_OPTIONS: BlockInsertOption[] = [
       if (range) chain.deleteRange(range);
       chain.run();
       dispatchEditorMediaAction("insert-bookmark");
+    },
+  },
+  {
+    id: "file",
+    label: "File attachment",
+    keywords: "file attachment pdf zip document upload",
+    icon: Paperclip,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.run();
+      dispatchEditorMediaAction("insert-file");
+    },
+  },
+  {
+    id: "mathBlock",
+    label: "Equation (LaTeX)",
+    keywords: "math latex equation formula katex",
+    icon: Sigma,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertBlockMath("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}").run();
+    },
+  },
+  {
+    id: "emoji",
+    label: "Emoji",
+    keywords: "emoji icon smiley sticker",
+    icon: Smile,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.run();
+      dispatchEditorMediaAction("insert-emoji");
+    },
+  },
+  {
+    id: "mention",
+    label: "Mention (@)",
+    keywords: "mention user collaborator page @",
+    icon: AtSign,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertContent("@").run();
+    },
+  },
+  {
+    id: "tag",
+    label: "Tag pill (#)",
+    keywords: "tag label topic #",
+    icon: Hash,
+    apply: (ed, range) => {
+      const chain = ed.chain().focus();
+      if (range) chain.deleteRange(range);
+      chain.insertTagPill("topic").run();
     },
   },
   {

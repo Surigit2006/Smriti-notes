@@ -105,6 +105,8 @@ interface ExcalidrawStickyCardProps {
   onStartConnect: (cardId: string) => void;
   onCommentCard?: (card: WorkbenchCard) => void;
   onResizePointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onFocusBody?: (id: string) => void;
+  onBlurBody?: (id: string) => void;
 }
 
 export function ExcalidrawStickyCard({
@@ -119,6 +121,8 @@ export function ExcalidrawStickyCard({
   onStartConnect,
   onCommentCard,
   onResizePointerDown,
+  onFocusBody,
+  onBlurBody,
 }: ExcalidrawStickyCardProps) {
   const palette =
     EXCALIDRAW_STICKY_COLORS.find((c) => c.id === (card.color ?? "amber")) ??
@@ -181,8 +185,8 @@ export function ExcalidrawStickyCard({
         className="pointer-events-none absolute left-1/2 top-0 h-2.5 w-12 -translate-x-1/2 -translate-y-1/2 rounded-xs opacity-45"
       />
 
-      {/* Sticky Controls Header (shown on hover) */}
-      <div className="relative z-10 mb-1.5 flex items-center justify-between gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+      {/* Quick Note Controls Header (shown on hover) */}
+      <div className="pointer-events-none relative z-10 mb-1.5 flex items-center justify-between gap-1 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
         {/* Color Dots */}
         <div
           className="flex items-center gap-1"
@@ -268,7 +272,7 @@ export function ExcalidrawStickyCard({
 
           <button
             type="button"
-            title="Remove sticky"
+            title="Remove quick note"
             onClick={(e) => {
               e.stopPropagation();
               onRemoveCard(card.id);
@@ -284,6 +288,8 @@ export function ExcalidrawStickyCard({
       <textarea
         value={card.content ?? ""}
         onChange={(e) => onUpdateCard(card.id, { content: e.target.value })}
+        onFocus={() => onFocusBody?.(card.id)}
+        onBlur={() => onBlurBody?.(card.id)}
         placeholder="Write a note..."
         onMouseDown={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}

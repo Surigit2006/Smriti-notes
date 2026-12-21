@@ -10,6 +10,7 @@ import {
 } from "react";
 import { signOut as authSignOut, useSession } from "@/lib/auth-client";
 import {
+  clearWorkspaceDataLocally,
   configureSyncSession,
   getSyncStatusSnapshot,
   refreshPendingCount,
@@ -97,6 +98,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     await authSignOut();
+    await clearWorkspaceDataLocally();
     await configureSyncSession(null);
   }, []);
 

@@ -8,7 +8,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import { FilePlus2, FileText, LayoutGrid, PenTool, Search } from "lucide-react";
+import { FilePlus2, FileText, LayoutGrid, Search } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import type { LocalNote } from "@/database/dexie";
 import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
 
@@ -134,9 +135,9 @@ export default function PageLinkPicker({
       } else {
         const actionIdx = selectedIndex - filteredNotes.length;
         if (actionIdx === 0 && onCreateSubpage) {
-          onCreateSubpage(query.trim() || "Untitled Subpage");
+          onCreateSubpage(query.trim());
         } else if (onCreateSketchbookSubpage) {
-          onCreateSketchbookSubpage(query.trim() || "Untitled Sketchbook");
+          onCreateSketchbookSubpage(query.trim());
         }
       }
     }
@@ -191,7 +192,7 @@ export default function PageLinkPicker({
               {isWorkbenchSketchbook(note) ? (
                 <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
               ) : isSketchbookNote(note) ? (
-                <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                <SketchPageIcon size={14} className="shrink-0 text-[var(--accent)]" />
               ) : (
                 <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
               )}
@@ -200,7 +201,7 @@ export default function PageLinkPicker({
                   (isWorkbenchSketchbook(note)
                     ? "Untitled Workbench"
                     : isSketchbookNote(note)
-                      ? "Untitled Sketchbook"
+                      ? "Untitled Sketch Page"
                       : "Untitled Page")}
               </span>
             </button>
@@ -213,9 +214,7 @@ export default function PageLinkPicker({
             {onCreateSubpage && (
               <button
                 type="button"
-                onClick={() =>
-                  onCreateSubpage(query.trim() || "Untitled Subpage")
-                }
+                onClick={() => onCreateSubpage(query.trim())}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                   selectedIndex === filteredNotes.length
                     ? "bg-[var(--active)] text-[var(--accent)] font-medium"
@@ -231,11 +230,7 @@ export default function PageLinkPicker({
             {onCreateSketchbookSubpage && (
               <button
                 type="button"
-                onClick={() =>
-                  onCreateSketchbookSubpage(
-                    query.trim() || "Untitled Sketchbook",
-                  )
-                }
+                onClick={() => onCreateSketchbookSubpage(query.trim())}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
                   selectedIndex ===
                   filteredNotes.length + (onCreateSubpage ? 1 : 0)
@@ -243,9 +238,9 @@ export default function PageLinkPicker({
                     : "text-[var(--accent)] hover:bg-[var(--hover)]"
                 }`}
               >
-                <PenTool className="h-3.5 w-3.5 shrink-0" />
+                <SketchPageIcon size={14} className="shrink-0" />
                 <span className="truncate">
-                  New sketchbook subpage
+                  New sketch page
                   {query.trim() ? `: "${query.trim()}"` : ""}
                 </span>
               </button>

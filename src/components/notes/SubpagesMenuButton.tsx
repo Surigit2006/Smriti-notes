@@ -8,8 +8,8 @@ import {
   FileText,
   Layers,
   LayoutGrid,
-  PenTool,
 } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 
 import type { LocalNote, NoteKind } from "@/database/dexie";
 import { isSketchbookNote, isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
@@ -147,7 +147,7 @@ export function SubpagesMenuButton({
                       {isWb ? (
                         <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                       ) : isSketch ? (
-                        <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                        <SketchPageIcon size={14} className="shrink-0 text-[var(--accent)]" />
                       ) : (
                         <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
                       )}
@@ -156,7 +156,7 @@ export function SubpagesMenuButton({
                           (isWb
                             ? "Untitled Workbench"
                             : isSketch
-                              ? "Untitled Sketchbook"
+                              ? "Untitled Sketch Page"
                               : "Untitled Page")}
                       </span>
                     </button>
@@ -172,7 +172,7 @@ export function SubpagesMenuButton({
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    void onCreateSubpage(parentId, "Untitled Subpage", {
+                    void onCreateSubpage(parentId, "", {
                       openAfterCreate: true,
                       kind: "note",
                     });
@@ -186,15 +186,15 @@ export function SubpagesMenuButton({
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    void onCreateSubpage(parentId, "Untitled Sketchbook", {
+                    void onCreateSubpage(parentId, "", {
                       openAfterCreate: true,
                       kind: "sketchbook",
                     });
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--accent)] transition-colors hover:bg-[var(--hover)]"
                 >
-                  <PenTool className="h-3.5 w-3.5 shrink-0" />
-                  <span>New sketchbook subpage</span>
+                  <SketchPageIcon size={14} className="shrink-0" />
+                  <span>New sketch page</span>
                 </button>
               </>
             )}

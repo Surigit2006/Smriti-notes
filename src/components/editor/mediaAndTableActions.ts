@@ -4,7 +4,10 @@ import { saveLocalAsset } from "@/database/assets";
 export type EditorMediaAction =
   | "insert-image"
   | "insert-video"
-  | "insert-bookmark";
+  | "insert-bookmark"
+  | "insert-file"
+  | "insert-emoji"
+  | "import-markdown";
 
 const MEDIA_ACTION_EVENT = "smriti:editor-media-action";
 
@@ -117,6 +120,25 @@ export function insertBookmarkToEditor(
   data: { url: string; title?: string; siteName?: string },
 ): void {
   editor.chain().focus().setBookmarkCard(data).run();
+}
+
+export async function insertFileAttachmentToEditor(
+  editor: Editor,
+  file: File,
+  noteId?: string,
+): Promise<void> {
+  if (!noteId) return;
+  const asset = await saveLocalAsset(noteId, file, file.type, file.name);
+  editor
+    .chain()
+    .focus()
+    .setFileAttachment({
+      assetId: asset.id,
+      name: file.name || "Attachment",
+      mime: file.type || "application/octet-stream",
+      size: file.size || 0,
+    })
+    .run();
 }
 
 export type TableBgTarget = "cell" | "row" | "table";

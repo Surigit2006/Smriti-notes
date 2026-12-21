@@ -1,10 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { CloudOff, FileText } from "lucide-react";
+import "katex/dist/katex.min.css";
 
-import type { LocalFolder, LocalNote, NoteKind } from "@/database/dexie";
+import {
+  db,
+  type LocalFolder,
+  type LocalNote,
+  type NoteKind,
+} from "@/database/dexie";
 import { isSketchbookNote } from "@/lib/sketchbookHelpers";
 import { saveLocalAsset } from "@/database/assets";
 import { updateLocalNoteFromRemoteCollab } from "@/database/notes";
@@ -15,12 +28,14 @@ import {
   PageIconAndControls,
 } from "@/components/notes/PageHeaderMedia";
 import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   deriveTitleFromNoteContent,
   isUntitledPlaceholder,
 } from "@/lib/noteNaming";
 
 import BlockDragHandle from "@/components/editor/BlockDragHandle";
+import CompactNoteBottomBar from "@/components/editor/CompactNoteBottomBar";
 import TableFloatingBar from "@/components/editor/TableFloatingBar";
 import SlashCommandMenu, {
   buildSlashMenuItems,
@@ -33,6 +48,7 @@ import { SelectionContextMenu } from "@/components/editor/SelectionContextMenu";
 import { PageNavigationProvider } from "@/components/editor/PageNavigationContext";
 import PageLinkPicker from "@/components/editor/PageLinkPicker";
 import { createEditorExtensions } from "@/components/editor/EditorExtensions";
+import { clearCollabUndoHistory } from "@/components/editor/blockActions";
 import { useOptionalCollab } from "@/components/collab/CollabContext";
 import {
   getDocMetaMap,
@@ -48,6 +64,8 @@ import {
 import LinkPastePopover, {
   type PasteMode,
 } from "@/components/editor/LinkPastePopover";
+import { insertFileAttachmentToEditor } from "@/components/editor/mediaAndTableActions";
+import { recordRecentEmoji, searchEmojis } from "@/lib/emoji/emojiLibrary";
 
 type NoteEditorProps = {
   note: LocalNote | null;
@@ -61,11 +79,70 @@ type NoteEditorProps = {
   onCreateSubpage?: (
     parentId: string,
     title?: string,
-    options?: { openAfterCreate?: boolean; kind?: NoteKind },
+    options?: {
+      id?: string;
+      openAfterCreate?: boolean;
+      kind?: NoteKind;
+      initialContent?: string;
+    },
   ) => Promise<LocalNote | null>;
+  onCreatePrimaryPage?: (
+    title?: string,
+    options?: {
+      id?: string;
+      folderId?: string | null;
+      openAfterCreate?: boolean;
+      kind?: NoteKind;
+      initialContent?: string;
+    },
+  ) => Promise<LocalNote | null>;
+  onDeleteOwnedSubpage?: (subpageId: string) => Promise<void>;
+  onRestoreSubpageSnapshot?: (snapshot: LocalNote) => Promise<LocalNote | null>;
+  onConvertSubpageToPrimary?: (
+    subpageId: string,
+    folderId?: string | null,
+  ) => Promise<void>;
+  onMoveNoteToFolder?: (noteId: string, folderId: string | null) => Promise<void>;
+  onTogglePinById?: (noteId: string) => Promise<void>;
   onTogglePin?: () => void;
   onTrashNote?: () => void;
+  onGoHome?: () => void;
 };
+
+function isYjsFragmentEffectivelyEmpty(
+  fragment: { length: number; toString(): string },
+  editor: Editor,
+): boolean {
+  if (fragment.length === 0) return true;
+  const doc = editor.state.doc;
+  if (
+    doc.childCount === 1 &&
+    doc.firstChild?.type.name === "paragraph" &&
+    doc.firstChild.content.size === 0
+  ) {
+    return true;
+  }
+  const xml = fragment.toString().trim();
+  return (
+    xml === "" ||
+    /^<paragraph(?:\s[^>]*)?>(?:<br\s*\/?>|\s)*<\/paragraph>$/i.test(xml)
+  );
+}
+
+function extractOwnedPageBlockIds(doc: Editor["state"]["doc"]): Set<string> {
+  const ids = new Set<string>();
+  doc.descendants((node) => {
+    if (
+      node.type.name === "pageBlock" &&
+      node.attrs.linkMode !== "linked" &&
+      typeof node.attrs.pageId === "string" &&
+      node.attrs.pageId.trim().length > 0
+    ) {
+      ids.add(node.attrs.pageId);
+    }
+  });
+  return ids;
+}
 
 type PendingChanges = {
   title?: string;
@@ -78,6 +155,30 @@ type SlashMenuState = {
   position: { x: number; y: number } | null;
 };
 
+type InlinePopupState = {
+  kind: "emoji" | "mention";
+  query: string;
+  range: { from: number; to: number };
+  position: { x: number; y: number } | null;
+};
+
+type InlineSuggestionItem =
+  | {
+      key: string;
+      kind: "emoji";
+      unicode: string;
+      label: string;
+      hint: string;
+    }
+  | {
+      key: string;
+      kind: "mention";
+      id: string;
+      label: string;
+      mentionKind: "user" | "page";
+      hint: string;
+    };
+
 export default function NoteEditor({
   note,
   notes = [],
@@ -85,10 +186,18 @@ export default function NoteEditor({
   onNoteChange,
   onOpenNoteById,
   onCreateSubpage,
+  onCreatePrimaryPage,
+  onDeleteOwnedSubpage,
+  onRestoreSubpageSnapshot,
+  onConvertSubpageToPrimary,
+  onMoveNoteToFolder,
+  onTogglePinById,
   onTogglePin,
   onTrashNote,
+  onGoHome,
 }: NoteEditorProps) {
   const settingsCtx = useOptionalSmritiSettings();
+  const isCompactViewport = useIsMobile(1024);
   const collab = useOptionalCollab();
   const canEditDoc = collab?.canEditDoc ?? true;
   const pageIndicatorPlacement =
@@ -98,6 +207,8 @@ export default function NoteEditor({
   const fullWidth = settingsCtx?.settings.fullWidth ?? false;
   const showOfflineIndicator =
     settingsCtx?.settings.showOfflineIndicator ?? true;
+  const enableNoteContextMenu =
+    settingsCtx?.settings.enableNoteContextMenu ?? false;
 
   const [title, setTitle] = useState(() =>
     isUntitledPlaceholder(note?.title) ? "" : (note?.title ?? ""),
@@ -106,6 +217,9 @@ export default function NoteEditor({
 
   const [slashState, setSlashState] = useState<SlashMenuState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [inlinePopupState, setInlinePopupState] =
+    useState<InlinePopupState | null>(null);
+  const [inlinePopupIndex, setInlinePopupIndex] = useState(0);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -128,6 +242,7 @@ export default function NoteEditor({
   const activeNoteIdRef = useRef(note?.id ?? null);
   const loadedNoteIdRef = useRef<string | null>(null);
   const titleInputFocusedRef = useRef(false);
+  const titleRef = useRef(title);
   const manualTitleRef = useRef(!isUntitledPlaceholder(note?.title));
   const autoTitleRef = useRef(
     isUntitledPlaceholder(note?.title) ? "" : (note?.title ?? ""),
@@ -141,11 +256,25 @@ export default function NoteEditor({
   );
 
   const editorRef = useRef<Editor | null>(null);
+  const titleTextareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const notesRef = useRef<LocalNote[]>(notes);
+  const onDeleteOwnedSubpageRef = useRef(onDeleteOwnedSubpage);
+  const onRestoreSubpageSnapshotRef = useRef(onRestoreSubpageSnapshot);
+  const ownedBlocksHydratedForIdRef = useRef<string | null>(null);
+  const lastOwnedBlockIdsRef = useRef<Set<string>>(new Set());
+  const cachedChildrenSnapshotRef = useRef<Map<string, LocalNote>>(new Map());
+  const removedSubpageSnapshotsRef = useRef<Map<string, LocalNote>>(new Map());
   const slashStateRef = useRef<SlashMenuState | null>(null);
   const slashIndexRef = useRef(0);
   const slashItemsRef = useRef<SlashMenuItem[]>([]);
   const executeSlashItemRef = useRef<(item: SlashMenuItem) => void>(() => {});
+  const inlinePopupStateRef = useRef<InlinePopupState | null>(null);
+  const inlinePopupIndexRef = useRef(0);
+  const inlineSuggestionsRef = useRef<InlineSuggestionItem[]>([]);
+  const executeInlineSuggestionRef = useRef<
+    (item: InlineSuggestionItem) => void
+  >(() => {});
   const isPointerSelectingRef = useRef(false);
   const selectionMenuRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -167,11 +296,38 @@ export default function NoteEditor({
 
   useEffect(() => {
     onNoteChangeRef.current = onNoteChange;
-  }, [onNoteChange]);
+    notesRef.current = notes;
+    onDeleteOwnedSubpageRef.current = onDeleteOwnedSubpage;
+    onRestoreSubpageSnapshotRef.current = onRestoreSubpageSnapshot;
+    if (note?.id) {
+      for (const item of notes) {
+        if (item.parentId === note.id && !item.isTrashed) {
+          cachedChildrenSnapshotRef.current.set(item.id, item);
+        }
+      }
+    }
+  }, [
+    note?.id,
+    notes,
+    onDeleteOwnedSubpage,
+    onNoteChange,
+    onRestoreSubpageSnapshot,
+  ]);
+
+  useLayoutEffect(() => {
+    const el = titleTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [title, smallText, fullWidth, editorFont, note?.id]);
 
   useEffect(() => {
     activeNoteIdRef.current = note?.id ?? null;
   }, [note?.id]);
+
+  useEffect(() => {
+    titleRef.current = title;
+  }, [title]);
 
   const handleSelectPasteMode = useCallback(
     (mode: PasteMode) => {
@@ -312,6 +468,15 @@ export default function NoteEditor({
     [flushSave],
   );
 
+  useEffect(() => {
+    return () => {
+      const leavingId = activeNoteIdRef.current;
+      if (leavingId && ownedBlocksHydratedForIdRef.current === leavingId) {
+        void flushSave(leavingId);
+      }
+    };
+  }, [flushSave]);
+
   const collabClient = collab?.client ?? null;
   const collabBootstrapDoneRef = useRef<string | null>(null);
 
@@ -348,37 +513,78 @@ export default function NoteEditor({
 
         handleKeyDown(_view, event) {
           const activeSlash = slashStateRef.current;
-          if (!activeSlash) return false;
+          if (activeSlash) {
+            const items = slashItemsRef.current;
 
-          const items = slashItemsRef.current;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setSlashState(null);
+              return true;
+            }
+
+            if (items.length === 0) return false;
+
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setSlashIndex((slashIndexRef.current + 1) % items.length);
+              return true;
+            }
+
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setSlashIndex(
+                (slashIndexRef.current - 1 + items.length) % items.length,
+              );
+              return true;
+            }
+
+            if (event.key === "Enter") {
+              event.preventDefault();
+              const chosen = items[slashIndexRef.current] ?? items[0];
+              if (chosen) {
+                executeSlashItemRef.current(chosen);
+              }
+              return true;
+            }
+
+            return false;
+          }
+
+          const activeInline = inlinePopupStateRef.current;
+          if (!activeInline) return false;
+          const suggestions = inlineSuggestionsRef.current;
 
           if (event.key === "Escape") {
             event.preventDefault();
-            setSlashState(null);
+            setInlinePopupState(null);
             return true;
           }
 
-          if (items.length === 0) return false;
+          if (suggestions.length === 0) return false;
 
           if (event.key === "ArrowDown") {
             event.preventDefault();
-            setSlashIndex((slashIndexRef.current + 1) % items.length);
+            setInlinePopupIndex(
+              (inlinePopupIndexRef.current + 1) % suggestions.length,
+            );
             return true;
           }
 
           if (event.key === "ArrowUp") {
             event.preventDefault();
-            setSlashIndex(
-              (slashIndexRef.current - 1 + items.length) % items.length,
+            setInlinePopupIndex(
+              (inlinePopupIndexRef.current - 1 + suggestions.length) %
+                suggestions.length,
             );
             return true;
           }
 
           if (event.key === "Enter") {
             event.preventDefault();
-            const chosen = items[slashIndexRef.current] ?? items[0];
+            const chosen =
+              suggestions[inlinePopupIndexRef.current] ?? suggestions[0];
             if (chosen) {
-              executeSlashItemRef.current(chosen);
+              executeInlineSuggestionRef.current(chosen);
             }
             return true;
           }
@@ -539,6 +745,27 @@ export default function NoteEditor({
                 .run();
             }
 
+            return true;
+          }
+
+          // 1c. Check for generic file attachments (PDF, ZIP, docs, etc.)
+          let otherFile: File | null = null;
+          if (event.clipboardData?.files?.length) {
+            for (let i = 0; i < event.clipboardData.files.length; i++) {
+              const file = event.clipboardData.files[i];
+              if (
+                !file.type.startsWith("image/") &&
+                !file.type.startsWith("video/")
+              ) {
+                otherFile = file;
+                break;
+              }
+            }
+          }
+
+          if (otherFile && currentEditor && id) {
+            event.preventDefault();
+            void insertFileAttachmentToEditor(currentEditor, otherFile, id);
             return true;
           }
 
@@ -811,6 +1038,26 @@ export default function NoteEditor({
             return true;
           }
 
+          let otherDropFile: File | null = null;
+          if (event.dataTransfer?.files?.length) {
+            for (let i = 0; i < event.dataTransfer.files.length; i++) {
+              const file = event.dataTransfer.files[i];
+              if (
+                !file.type.startsWith("image/") &&
+                !file.type.startsWith("video/")
+              ) {
+                otherDropFile = file;
+                break;
+              }
+            }
+          }
+
+          if (otherDropFile && currentEditor && id) {
+            event.preventDefault();
+            void insertFileAttachmentToEditor(currentEditor, otherDropFile, id);
+            return true;
+          }
+
           return false;
         },
       },
@@ -876,11 +1123,49 @@ export default function NoteEditor({
               });
             }
             setSlashIndex(0);
+            setInlinePopupState(null);
           } else {
             setSlashState(null);
+            const emojiMatch = /(?:^|\s):([a-zA-Z0-9_+-]{1,24})$/.exec(
+              textBefore,
+            );
+            const mentionMatch = !emojiMatch
+              ? /(?:^|\s)@([a-zA-Z0-9 _-]{0,24})$/.exec(textBefore)
+              : null;
+
+            if (emojiMatch || mentionMatch) {
+              const kind = emojiMatch ? "emoji" : "mention";
+              const query = (emojiMatch ?? mentionMatch)![1];
+              const rangeFrom = from - (1 + query.length);
+              try {
+                const coords = currentEditor.view.coordsAtPos(from);
+                setInlinePopupState({
+                  kind,
+                  query,
+                  range: { from: rangeFrom, to: from },
+                  position: { x: coords.left, y: coords.bottom + 6 },
+                });
+              } catch {
+                setInlinePopupState({
+                  kind,
+                  query,
+                  range: { from: rangeFrom, to: from },
+                  position: null,
+                });
+              }
+              setInlinePopupIndex(0);
+            } else {
+              setInlinePopupState(null);
+            }
           }
         } else {
           setSlashState(null);
+          setInlinePopupState(null);
+        }
+
+        // Never overwrite saved note content in IndexedDB before initial hydration/Collab bootstrap settles!
+        if (ownedBlocksHydratedForIdRef.current !== id) {
+          return;
         }
 
         const content = currentEditor.getHTML();
@@ -913,6 +1198,38 @@ export default function NoteEditor({
           });
         }
 
+        // Owned subpage lifecycle sync: deleting a subpage block removes its owned subpage permanently;
+        // Undo/Redo restores or removes it using the cached snapshot.
+        if (ownedBlocksHydratedForIdRef.current === id) {
+          const prevOwned = lastOwnedBlockIdsRef.current;
+          const nextOwned = extractOwnedPageBlockIds(currentEditor.state.doc);
+          for (const removedId of prevOwned) {
+            if (!nextOwned.has(removedId)) {
+              const removedSnap: LocalNote | undefined =
+                notesRef.current.find(
+                  (n) => n.id === removedId && n.parentId === id,
+                ) ?? cachedChildrenSnapshotRef.current.get(removedId);
+              if (removedSnap && removedSnap.parentId === id) {
+                removedSubpageSnapshotsRef.current.set(removedId, removedSnap);
+                void onDeleteOwnedSubpageRef.current?.(removedId);
+              }
+            }
+          }
+          for (const restoredId of nextOwned) {
+            if (!prevOwned.has(restoredId)) {
+              const stillActive = notesRef.current.some(
+                (n) => n.id === restoredId && !n.isTrashed,
+              );
+              const restoredSnap: LocalNote | undefined =
+                removedSubpageSnapshotsRef.current.get(restoredId);
+              if (!stillActive && restoredSnap) {
+                void onRestoreSubpageSnapshotRef.current?.(restoredSnap);
+              }
+            }
+          }
+          lastOwnedBlockIdsRef.current = nextOwned;
+        }
+
         scheduleSave(id);
       },
 
@@ -923,11 +1240,24 @@ export default function NoteEditor({
         ) {
           setSelectionMenu(null);
         }
-        const activeSlash = slashStateRef.current;
-        if (!activeSlash) return;
         const { from, empty } = currentEditor.state.selection;
-        if (!empty || from < activeSlash.range.from + 1 || from > activeSlash.range.to + 1) {
+        const activeSlash = slashStateRef.current;
+        if (
+          activeSlash &&
+          (!empty ||
+            from < activeSlash.range.from + 1 ||
+            from > activeSlash.range.to + 1)
+        ) {
           setSlashState(null);
+        }
+        const activeInline = inlinePopupStateRef.current;
+        if (
+          activeInline &&
+          (!empty ||
+            from < activeInline.range.from + 1 ||
+            from > activeInline.range.to + 1)
+        ) {
+          setInlinePopupState(null);
         }
       },
     },
@@ -942,9 +1272,9 @@ export default function NoteEditor({
     selectionMenuRef.current = selectionMenu;
   }, [selectionMenu]);
 
-  // Open floating SelectionContextMenu after text selection via drag, double-click, or Shift-keys
+  // Open floating SelectionContextMenu on desktop (>= 1024px) only; mobile/tablet use bottom toolbar
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
+    if (!editor || editor.isDestroyed || isCompactViewport) return;
     const dom = editor.view.dom;
 
     const showSelectionMenuFromEditor = () => {
@@ -974,34 +1304,48 @@ export default function NoteEditor({
       }
     };
 
-    const handlePointerUp = () => {
-      if (!isPointerSelectingRef.current) return;
-      isPointerSelectingRef.current = false;
-      window.requestAnimationFrame(showSelectionMenuFromEditor);
-    };
-
     const handleDblClick = () => {
       window.requestAnimationFrame(showSelectionMenuFromEditor);
+      window.setTimeout(showSelectionMenuFromEditor, 40);
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.shiftKey && e.key.startsWith("Arrow")) {
+      if (e.key === "Escape") {
+        setSelectionMenu(null);
+        return;
+      }
+      if (
+        (e.shiftKey &&
+          (e.key.startsWith("Arrow") ||
+            e.key === "Home" ||
+            e.key === "End" ||
+            e.key === "PageUp" ||
+            e.key === "PageDown")) ||
+        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")
+      ) {
         window.requestAnimationFrame(showSelectionMenuFromEditor);
       }
     };
 
+    const handleDelayedSelectionCheck = () => {
+      if (!isPointerSelectingRef.current) return;
+      isPointerSelectingRef.current = false;
+      window.requestAnimationFrame(showSelectionMenuFromEditor);
+      window.setTimeout(showSelectionMenuFromEditor, 40);
+    };
+
     dom.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointerup", handleDelayedSelectionCheck);
     dom.addEventListener("dblclick", handleDblClick);
     dom.addEventListener("keyup", handleKeyUp);
 
     return () => {
       dom.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointerup", handleDelayedSelectionCheck);
       dom.removeEventListener("dblclick", handleDblClick);
       dom.removeEventListener("keyup", handleKeyUp);
     };
-  }, [editor]);
+  }, [editor, isCompactViewport]);
 
   // Only hydrate editor content when switching notes or applying an external update
   // while the user is not actively editing this note. This prevents autosave
@@ -1021,6 +1365,15 @@ export default function NoteEditor({
       }
 
       loadedNoteIdRef.current = note.id;
+      ownedBlocksHydratedForIdRef.current = null;
+      lastOwnedBlockIdsRef.current = new Set();
+      cachedChildrenSnapshotRef.current.clear();
+      removedSubpageSnapshotsRef.current.clear();
+      for (const item of notesRef.current) {
+        if (item.parentId === note.id && !item.isTrashed) {
+          cachedChildrenSnapshotRef.current.set(item.id, item);
+        }
+      }
       const initialCleanTitle = isUntitledPlaceholder(note.title)
         ? ""
         : (note.title ?? "");
@@ -1030,13 +1383,14 @@ export default function NoteEditor({
       setContextMenu(null);
       setSelectionMenu(null);
       setSlashState(null);
+      setInlinePopupState(null);
       setPagePickerState(null);
       setLinkPasteState(null);
     } else if (
       !titleInputFocusedRef.current &&
       !pendingChangesRef.current.get(note.id)?.title &&
       !isUntitledPlaceholder(note.title) &&
-      title !== (note.title ?? "")
+      titleRef.current !== (note.title ?? "")
     ) {
       manualTitleRef.current = true;
       autoTitleRef.current = note.title ?? "";
@@ -1046,21 +1400,39 @@ export default function NoteEditor({
     if (!editor) return;
 
     if (collab) {
-      if (!collabClient || !collab.collabReady) return;
-      if (collabBootstrapDoneRef.current === note.id) return;
+      if (!collabClient || !collab.collabReady) {
+        ownedBlocksHydratedForIdRef.current = null;
+        return;
+      }
+      const hasCollabPlugin = editor.extensionManager.extensions.some(
+        (ext) => ext.name === "collaboration",
+      );
+      if (!hasCollabPlugin) {
+        ownedBlocksHydratedForIdRef.current = null;
+        return;
+      }
+      const bootstrapKey = `${note.id}:${collabClient.clientId}`;
+      if (collabBootstrapDoneRef.current === bootstrapKey) return;
 
       const fragment = collabClient.ydoc.getXmlFragment("prosemirror");
       const savedContent = note.content ?? "";
 
       if (
         !collab.hadServerCrdtState &&
-        fragment.length === 0 &&
+        isYjsFragmentEffectivelyEmpty(fragment, editor) &&
         savedContent.trim().length > 0
       ) {
-        collabBootstrapDoneRef.current = note.id;
         queueMicrotask(() => {
           if (editor.isDestroyed) return;
+          const stillHasCollab = editor.extensionManager.extensions.some(
+            (ext) => ext.name === "collaboration",
+          );
+          if (!stillHasCollab) return;
+          collabBootstrapDoneRef.current = bootstrapKey;
           editor.commands.setContent(savedContent, { emitUpdate: false });
+          clearCollabUndoHistory(editor);
+          lastOwnedBlockIdsRef.current = extractOwnedPageBlockIds(editor.state.doc);
+          ownedBlocksHydratedForIdRef.current = note.id;
           void collabClient.bootstrapServerOnce({
             content: savedContent,
             title: note.title,
@@ -1069,7 +1441,9 @@ export default function NoteEditor({
           });
         });
       } else {
-        collabBootstrapDoneRef.current = note.id;
+        collabBootstrapDoneRef.current = bootstrapKey;
+        lastOwnedBlockIdsRef.current = extractOwnedPageBlockIds(editor.state.doc);
+        ownedBlocksHydratedForIdRef.current = note.id;
         const meta = readDocMetaFromYDoc(collabClient.ydoc);
         if (!meta.title && note.title && canEditDoc) {
           patchDocMetaInYDoc(
@@ -1108,6 +1482,9 @@ export default function NoteEditor({
         emitUpdate: false,
       });
 
+      lastOwnedBlockIdsRef.current = extractOwnedPageBlockIds(editor.state.doc);
+      ownedBlocksHydratedForIdRef.current = note.id;
+
       // Automatically repair any irregular or broken table structures safely
       try {
         editor.commands.fixTables();
@@ -1119,7 +1496,7 @@ export default function NoteEditor({
     return () => {
       cancelled = true;
     };
-  }, [editor, flushSave, note, title, collabClient, collab?.collabReady, collab?.hadServerCrdtState, canEditDoc]);
+  }, [editor, flushSave, note, collab, collabClient, canEditDoc]);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -1138,7 +1515,7 @@ export default function NoteEditor({
       if (transaction?.origin !== "remote") return;
       const meta = readDocMetaFromYDoc(collabClient.ydoc);
       const patch: Partial<Omit<LocalNote, "id" | "createdAt">> = {};
-      if (meta.title !== undefined && meta.title !== title) {
+      if (meta.title !== undefined && meta.title !== titleRef.current) {
         manualTitleRef.current = meta.title.trim().length > 0;
         autoTitleRef.current = meta.title;
         setTitle(meta.title);
@@ -1159,7 +1536,7 @@ export default function NoteEditor({
     return () => {
       yMeta.unobserve(observer);
     };
-  }, [collabClient, note, title]);
+  }, [collabClient, note]);
 
   // Register anchor jump handler so clicking a thread in the Chat Sidebar focuses/scrolls to its block
   useEffect(() => {
@@ -1311,9 +1688,7 @@ export default function NoteEditor({
             pageId: created.id,
             title:
               created.title?.trim() ||
-              (isSketchbookNote(created)
-                ? "Untitled Sketchbook"
-                : "Untitled Subpage"),
+              (isSketchbookNote(created) ? "Sketchbook" : "Subpage"),
           })
           .run();
 
@@ -1358,37 +1733,129 @@ export default function NoteEditor({
     ],
   );
 
+  const handlePageNavCreateSubpage = useCallback(
+    async (
+      parentId: string,
+      subTitle?: string,
+      options?: {
+        id?: string;
+        openAfterCreate?: boolean;
+        kind?: NoteKind;
+        initialContent?: string;
+        skipInsertBlock?: boolean;
+      },
+    ) => {
+      if (!onCreateSubpage) return null;
+      await flushSave(parentId);
+      const created = await onCreateSubpage(parentId, subTitle, {
+        id: options?.id,
+        openAfterCreate: false,
+        kind: options?.kind,
+        initialContent: options?.initialContent,
+      });
+      if (created) {
+        if (note?.id === parentId) {
+          cachedChildrenSnapshotRef.current.set(created.id, created);
+        }
+        if (!options?.skipInsertBlock) {
+          await insertSubpageBlockAndSave(created);
+        }
+        if (options?.openAfterCreate !== false) {
+          onOpenNoteById?.(created.id);
+        }
+      }
+      return created;
+    },
+    [
+      flushSave,
+      insertSubpageBlockAndSave,
+      note?.id,
+      onCreateSubpage,
+      onOpenNoteById,
+    ],
+  );
+
   const pageNavValue = useMemo(
     () => ({
       notes,
+      folders,
       currentNoteId: note?.id ?? null,
       onOpenNoteById: (id: string) => onOpenNoteById?.(id),
-      onCreateSubpage: async (
-        parentId: string,
+      onCreateSubpage: handlePageNavCreateSubpage,
+      onCreatePrimaryPage: async (
         subTitle?: string,
-        options?: { openAfterCreate?: boolean; kind?: NoteKind },
+        options?: {
+          id?: string;
+          folderId?: string | null;
+          openAfterCreate?: boolean;
+          kind?: NoteKind;
+          initialContent?: string;
+        },
       ) => {
-        if (!onCreateSubpage) return null;
-        const created = await onCreateSubpage(parentId, subTitle, {
-          openAfterCreate: false,
-          kind: options?.kind,
-        });
-        if (created) {
-          await insertSubpageBlockAndSave(created);
-          if (options?.openAfterCreate !== false) {
-            onOpenNoteById?.(created.id);
-          }
-        }
-        return created;
+        if (!onCreatePrimaryPage) return null;
+        return onCreatePrimaryPage(subTitle, options);
+      },
+      onDeleteOwnedSubpage: async (subpageId: string) => {
+        await onDeleteOwnedSubpage?.(subpageId);
+      },
+      onRestoreSubpageSnapshot: async (snapshot: LocalNote) => {
+        if (!onRestoreSubpageSnapshot) return null;
+        return onRestoreSubpageSnapshot(snapshot);
+      },
+      onConvertSubpageToPrimary: async (
+        subpageId: string,
+        folderId?: string | null,
+      ) => {
+        await onConvertSubpageToPrimary?.(subpageId, folderId);
+      },
+      onMoveNoteToFolder: async (noteId: string, folderId: string | null) => {
+        await onMoveNoteToFolder?.(noteId, folderId);
+      },
+      onTogglePinById: async (noteId: string) => {
+        await onTogglePinById?.(noteId);
+      },
+      onUpdateNoteMeta: async (
+        noteId: string,
+        changes: Partial<Omit<LocalNote, "id" | "createdAt">>,
+      ) => {
+        await onNoteChange(noteId, changes);
       },
       onOpenPagePicker: handleOpenPagePickerFromToolbar,
+      onSendSelectionToPage: async (
+        targetNoteId: string,
+        selectedText: string,
+      ) => {
+        const target =
+          notes.find((n) => n.id === targetNoteId && !n.isTrashed) ??
+          (await db.notes.get(targetNoteId));
+        const clean = selectedText.trim();
+        if (!target || target.isTrashed || !clean) return false;
+        const escaped = clean
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .split(/\n+/)
+          .filter(Boolean)
+          .map((line) => `<p>${line}</p>`)
+          .join("");
+        const nextContent = `${target.content ?? ""}${escaped}`;
+        await onNoteChange(target.id, { content: nextContent });
+        return true;
+      },
     }),
     [
       notes,
+      folders,
       note?.id,
+      onNoteChange,
       onOpenNoteById,
-      onCreateSubpage,
-      insertSubpageBlockAndSave,
+      handlePageNavCreateSubpage,
+      onCreatePrimaryPage,
+      onDeleteOwnedSubpage,
+      onRestoreSubpageSnapshot,
+      onConvertSubpageToPrimary,
+      onMoveNoteToFolder,
+      onTogglePinById,
       handleOpenPagePickerFromToolbar,
     ],
   );
@@ -1433,12 +1900,119 @@ export default function NoteEditor({
     [handleCreateSubpageFromSlash],
   );
 
+  const inlineSuggestions = useMemo<InlineSuggestionItem[]>(() => {
+    if (!inlinePopupState) return [];
+    if (inlinePopupState.kind === "emoji") {
+      return searchEmojis(inlinePopupState.query, -1, 10).map((entry) => ({
+        key: `emoji-${entry.unicode}-${entry.label}`,
+        kind: "emoji",
+        unicode: entry.unicode,
+        label: entry.label,
+        hint: entry.shortcodes[0] ? `:${entry.shortcodes[0]}` : entry.label,
+      }));
+    }
+
+    const q = inlinePopupState.query.trim().toLowerCase();
+    const out: InlineSuggestionItem[] = [];
+    const seenUsers = new Set<string>();
+
+    if (collab?.userName) {
+      const selfLabel = collab.userName;
+      seenUsers.add(selfLabel.toLowerCase());
+      if (!q || selfLabel.toLowerCase().includes(q)) {
+        out.push({
+          key: `user-self`,
+          kind: "mention",
+          id: collab.currentUserId ?? "self",
+          label: selfLabel,
+          mentionKind: "user",
+          hint: "You",
+        });
+      }
+    }
+
+    for (const remote of collab?.snapshot?.remotePresence ?? []) {
+      const name = remote.name?.trim();
+      if (!name || seenUsers.has(name.toLowerCase())) continue;
+      seenUsers.add(name.toLowerCase());
+      if (!q || name.toLowerCase().includes(q)) {
+        out.push({
+          key: `user-${remote.userId}`,
+          kind: "mention",
+          id: remote.userId,
+          label: name,
+          mentionKind: "user",
+          hint: "Collaborator",
+        });
+      }
+    }
+
+    for (const p of notes) {
+      if (p.isTrashed) continue;
+      const pageTitle = p.title?.trim() || "Untitled page";
+      if (!q || pageTitle.toLowerCase().includes(q)) {
+        out.push({
+          key: `page-${p.id}`,
+          kind: "mention",
+          id: p.id,
+          label: pageTitle,
+          mentionKind: "page",
+          hint: isSketchbookNote(p) ? "Sketchbook" : "Page",
+        });
+      }
+      if (out.length >= 10) break;
+    }
+
+    return out.slice(0, 10);
+  }, [collab, inlinePopupState, notes]);
+
+  const executeInlineSuggestion = useCallback((item: InlineSuggestionItem) => {
+    const currentEditor = editorRef.current;
+    const active = inlinePopupStateRef.current;
+    if (currentEditor && active) {
+      if (item.kind === "emoji") {
+        recordRecentEmoji(item.unicode);
+        currentEditor
+          .chain()
+          .focus()
+          .deleteRange(active.range)
+          .insertContent(`${item.unicode} `)
+          .run();
+      } else {
+        currentEditor
+          .chain()
+          .focus()
+          .deleteRange(active.range)
+          .insertMentionPill({
+            id: item.id,
+            label: item.label,
+            kind: item.mentionKind,
+          })
+          .run();
+      }
+    }
+    setInlinePopupState(null);
+  }, []);
+
   useEffect(() => {
     slashStateRef.current = slashState;
     slashIndexRef.current = slashIndex;
     slashItemsRef.current = slashItems;
     executeSlashItemRef.current = executeSlashItem;
-  }, [executeSlashItem, slashIndex, slashItems, slashState]);
+    inlinePopupStateRef.current = inlinePopupState;
+    inlinePopupIndexRef.current = inlinePopupIndex;
+    inlineSuggestionsRef.current = inlineSuggestions;
+    executeInlineSuggestionRef.current = executeInlineSuggestion;
+  }, [
+    executeInlineSuggestion,
+    executeSlashItem,
+    inlinePopupIndex,
+    inlinePopupState,
+    inlineSuggestions,
+    slashIndex,
+    slashItems,
+    slashState,
+  ]);
 
   const handleCopyPageContents = useCallback(async () => {
     const text = [title.trim(), editor?.getText() ?? ""]
@@ -1454,7 +2028,7 @@ export default function NoteEditor({
 
   const handleContextMenu = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (!editor) return;
+      if (!editor || !enableNoteContextMenu || isCompactViewport) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -1466,6 +2040,7 @@ export default function NoteEditor({
 
       event.preventDefault();
       setSlashState(null);
+      setInlinePopupState(null);
       setPagePickerState(null);
       setLinkPasteState(null);
 
@@ -1500,7 +2075,7 @@ export default function NoteEditor({
 
       setContextMenu({ x: event.clientX, y: event.clientY });
     },
-    [editor],
+    [editor, enableNoteContextMenu, isCompactViewport],
   );
 
   if (!note) {
@@ -1547,6 +2122,7 @@ export default function NoteEditor({
         onCreateSubpage={pageNavValue.onCreateSubpage}
         onTogglePin={onTogglePin}
         onTrashNote={onTrashNote}
+        onGoHome={onGoHome}
       />
 
       <div
@@ -1556,6 +2132,7 @@ export default function NoteEditor({
         className="relative flex-1 overflow-y-auto bg-[var(--background)]"
       >
         <PageCoverBanner
+          noteId={note.id}
           cover={note.cover}
           readOnly={!canEditDoc}
           onChangeCover={(nextCover) => {
@@ -1569,8 +2146,8 @@ export default function NoteEditor({
         />
 
         <div
-          className={`group/page-header mx-auto w-full px-5 sm:px-10 md:px-14 ${
-            note.cover ? "pb-7 pt-5 sm:pb-10 sm:pt-6" : "py-7 sm:py-10"
+          className={`smriti-page-sheet group/page-header mx-auto w-full px-4 sm:px-8 md:px-12 ${
+            note.cover ? "pb-6 pt-4 sm:pb-10 sm:pt-6" : "py-5 sm:py-9"
           } ${
             fullWidth ? "max-w-none" : "max-w-[var(--page-measure)]"
           } ${fontClass}`}
@@ -1594,11 +2171,13 @@ export default function NoteEditor({
                 }
                 onOpenNoteById={onOpenNoteById}
                 onCreateSubpage={pageNavValue.onCreateSubpage}
+                onDeleteSubpage={onDeleteOwnedSubpage}
               />
             </div>
           )}
 
           <PageIconAndControls
+            noteId={note.id}
             icon={note.icon}
             cover={note.cover}
             readOnly={!canEditDoc}
@@ -1620,10 +2199,20 @@ export default function NoteEditor({
             }}
           />
 
-          <input
+          <textarea
+            ref={titleTextareaRef}
+            rows={1}
             value={title}
             disabled={!canEditDoc}
-            onChange={(event) => handleTitleChange(event.target.value)}
+            onChange={(event) =>
+              handleTitleChange(event.target.value.replace(/\r?\n/g, " "))
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                editor?.commands.focus("start");
+              }
+            }}
             onFocus={() => {
               titleInputFocusedRef.current = true;
             }}
@@ -1632,7 +2221,7 @@ export default function NoteEditor({
             }}
             placeholder="Name this page..."
             dir="ltr"
-            className={`ds-display mb-4 w-full border-0 bg-transparent text-left text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] sm:mb-6 ${
+            className={`ds-display mb-4 w-full resize-none overflow-hidden break-words border-0 bg-transparent text-left leading-[1.15] text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] sm:mb-6 ${
               smallText ? "text-xl sm:text-3xl" : "text-2xl sm:text-4xl"
             }`}
           />
@@ -1650,14 +2239,27 @@ export default function NoteEditor({
                   />
                 </>
               )}
-              <EditorContent
-                editor={editor}
-                className={`min-h-[300px] text-[var(--foreground)] sm:min-h-[500px] ${
-                  smallText
-                    ? "text-[14px] leading-6"
-                    : "text-[16px] leading-7"
-                }`}
-              />
+              <div
+                onClick={(event) => {
+                  const target = event.target as HTMLElement | null;
+                  const commentSpan = target?.closest(
+                    "[data-comment-thread-id]",
+                  );
+                  if (commentSpan && collab) {
+                    collab.setChatTab("threads");
+                    collab.setChatOpen(true);
+                  }
+                }}
+              >
+                <EditorContent
+                  editor={editor}
+                  className={`min-h-[300px] text-[var(--foreground)] sm:min-h-[500px] ${
+                    smallText
+                      ? "text-[14px] leading-[1.45]"
+                      : "text-[16px] leading-[1.45]"
+                  }`}
+                />
+              </div>
             </>
           )}
         </div>
@@ -1671,7 +2273,7 @@ export default function NoteEditor({
       )}
 
       {!isOnline && showOfflineIndicator && (
-        <div className="pointer-events-none absolute bottom-3 right-3 z-40 sm:bottom-5 sm:right-5">
+        <div className="pointer-events-none absolute bottom-16 right-3 z-40 sm:bottom-16 lg:bottom-5 lg:right-5">
           <div
             className="flex items-center justify-center p-1.5 text-muted-foreground"
             role="status"
@@ -1683,7 +2285,17 @@ export default function NoteEditor({
         </div>
       )}
 
-      {editor && selectionMenu && (
+      {/* Apple Notes-inspired Docked Nested Bottom Toolbar for Mobile & Tablet (< 1024px) */}
+      <CompactNoteBottomBar
+        note={note}
+        editor={editor}
+        liveTitle={title}
+        canEdit={canEditDoc}
+        onCreateSubpage={pageNavValue.onCreateSubpage}
+        onTrashNote={onTrashNote}
+      />
+
+      {!isCompactViewport && editor && selectionMenu && (
         <SelectionContextMenu
           editor={editor}
           anchor={selectionMenu}
@@ -1693,7 +2305,7 @@ export default function NoteEditor({
         />
       )}
 
-      {editor && contextMenu && (
+      {!isCompactViewport && editor && contextMenu && (
         <PageContextMenu
           editor={editor}
           x={contextMenu.x}
@@ -1720,6 +2332,59 @@ export default function NoteEditor({
           onExecute={executeSlashItem}
           onClose={() => setSlashState(null)}
         />
+      )}
+
+      {editor && inlinePopupState && inlineSuggestions.length > 0 && (
+        <div
+          data-testid="inline-suggestion-popover"
+          className="fixed z-50 w-72 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-2xl backdrop-blur-md"
+          style={{
+            left: Math.min(
+              inlinePopupState.position?.x ?? 120,
+              (typeof window !== "undefined" ? window.innerWidth : 1024) - 300,
+            ),
+            top: inlinePopupState.position?.y ?? 200,
+          }}
+        >
+          <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-[var(--muted)] uppercase">
+            {inlinePopupState.kind === "emoji"
+              ? "Emoji Shortcode"
+              : "Mention Person or Page"}
+          </div>
+          <div className="max-h-56 overflow-y-auto">
+            {inlineSuggestions.map((item, idx) => (
+              <button
+                key={item.key}
+                type="button"
+                data-testid="inline-suggestion-item"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  executeInlineSuggestion(item);
+                }}
+                onMouseEnter={() => setInlinePopupIndex(idx)}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                  idx === inlinePopupIndex
+                    ? "bg-[var(--surface-hover)] text-[var(--foreground)]"
+                    : "text-[var(--foreground)]/85 hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="text-sm leading-none">
+                    {item.kind === "emoji"
+                      ? item.unicode
+                      : item.mentionKind === "user"
+                        ? "@"
+                        : "#"}
+                  </span>
+                  <span className="truncate font-medium">{item.label}</span>
+                </span>
+                <span className="shrink-0 text-[10px] text-[var(--muted)]">
+                  {item.hint}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* Floating Link / Media Paste popover */}

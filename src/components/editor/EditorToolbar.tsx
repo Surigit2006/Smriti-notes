@@ -258,19 +258,19 @@ export default function EditorToolbar({
     <div
       className={
         embedded
-          ? "flex min-w-0 max-w-full items-center justify-center text-[var(--foreground)]"
+          ? "flex w-full min-w-0 max-w-full @container items-center justify-center text-[var(--foreground)]"
           : "smriti-toolbar-track relative z-30 w-full shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1.5 text-[var(--foreground)] backdrop-blur-md sm:px-4"
       }
     >
       <div
         className={
           embedded
-            ? "flex min-w-0 max-w-full items-center justify-start @[520px]:justify-center gap-0.5 overflow-x-auto hide-scrollbar"
+            ? "flex min-w-0 max-w-full items-center justify-start @[240px]:justify-center gap-0.5 overflow-x-auto hide-scrollbar"
             : "smriti-mac-toolbar mx-auto flex w-full max-w-5xl items-center gap-0.5 overflow-x-auto"
         }
       >
-      {/* Undo / Redo (shown at wider container sizes; always available inside •••) */}
-      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center @[960px]:gap-0.5" : "flex items-center gap-0.5"}>
+      {/* Undo / Redo (shown on tablet+ containers; always available inside •••) */}
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center @[560px]:gap-0.5" : "flex items-center gap-0.5"}>
         <ToolbarButton
           title="Undo"
           onClick={() => editor.chain().focus().undo().run()}
@@ -289,7 +289,7 @@ export default function EditorToolbar({
       </div>
 
       {/* Font family / size */}
-      <div className={embedded ? "hidden @[1140px]:flex @[1140px]:items-center @[1140px]:gap-0.5" : "flex items-center gap-0.5"}>
+      <div className={embedded ? "hidden @[760px]:flex @[760px]:items-center @[760px]:gap-0.5" : "flex items-center gap-0.5"}>
         <EditorFontFamily editor={editor} formatting={formatting} />
         <EditorFontSize editor={editor} formatting={formatting} />
 
@@ -313,7 +313,7 @@ export default function EditorToolbar({
         <Italic size={16} />
       </ToolbarButton>
 
-      <div className={embedded ? "hidden @[780px]:flex @[780px]:items-center" : "flex items-center"}>
+      <div className={embedded ? "hidden @[420px]:flex @[420px]:items-center" : "flex items-center"}>
         <ToolbarButton
           title="Underline"
           active={formatting.underline}
@@ -323,7 +323,7 @@ export default function EditorToolbar({
         </ToolbarButton>
       </div>
 
-      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center" : "flex items-center"}>
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center" : "flex items-center"}>
         <ToolbarButton
           title="Strikethrough"
           active={formatting.strike}
@@ -333,7 +333,7 @@ export default function EditorToolbar({
         </ToolbarButton>
       </div>
 
-      <div className={embedded ? "hidden @[620px]:flex @[620px]:items-center" : "flex items-center"}>
+      <div className={embedded ? "hidden @[300px]:flex @[300px]:items-center" : "flex items-center"}>
         <span ref={linkButtonRef} className="inline-flex">
           <ToolbarButton
             title="Insert Link (Ctrl+K)"
@@ -346,7 +346,7 @@ export default function EditorToolbar({
       </div>
 
       {/* Text color / highlight */}
-      <div className={embedded ? "hidden @[780px]:flex @[780px]:items-center" : "flex items-center"}>
+      <div className={embedded ? "hidden @[340px]:flex @[340px]:items-center" : "flex items-center"}>
         <Divider />
         <EditorColorPicker editor={editor} formatting={formatting} />
         <EditorHighlightPicker editor={editor} formatting={formatting} />
@@ -429,8 +429,8 @@ export default function EditorToolbar({
           document.body,
         )}
 
-      {/* Alignment (shown at wider container sizes) */}
-      <div className={embedded ? "hidden @[960px]:flex @[960px]:items-center" : "flex items-center"}>
+      {/* Alignment (shown at tablet+ container sizes) */}
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center" : "flex items-center"}>
         <Divider />
         <AlignmentSwitch
           editor={editor}

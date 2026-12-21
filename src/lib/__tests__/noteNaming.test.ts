@@ -34,6 +34,30 @@ describe("Smart Note/Sketch Naming & Empty Untitled Guard", () => {
       deriveTitleFromNoteContent('<div data-type="excalidraw"></div>'),
     ).toBe("Drawing");
     expect(deriveTitleFromNoteContent("<p>&nbsp;</p>")).toBe("");
+    expect(
+      deriveTitleFromNoteContent(
+        "<p>One two three four five six seven eight nine</p>",
+      ),
+    ).toBe("One two three four five");
+
+    // Splits concatenated section preambles and extracts salient keywords instead of raw prefixes
+    expect(
+      deriveTitleFromNoteContent(
+        "<p>AbstractThe paper discusses the distributed caching protocol for low-latency mobile nodes.</p>",
+      ),
+    ).toBe("Distributed caching protocol low-latency mobile");
+
+    expect(
+      deriveTitleFromNoteContent(
+        "<p>Project Alpha transitions our core legacy infrastructure to multi-region failover clusters.</p>",
+      ),
+    ).toBe("Project Alpha legacy infrastructure multi-region");
+
+    expect(
+      deriveTitleFromNoteContent(
+        "<h2>Abstract</h2><h3>Vector Index Compaction</h3><p>Details here</p>",
+      ),
+    ).toBe("Vector Index Compaction");
   });
 
   it("derives sketchbook and workboard names from text strokes, cards, or template+time", () => {

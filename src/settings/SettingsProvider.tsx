@@ -69,6 +69,12 @@ export function SmritiSettingsProvider({
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.appStyle = settings.appStyle;
+    }
+  }, [settings.appStyle]);
+
   const updateSettings = useCallback((patch: Partial<SmritiSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };

@@ -4,6 +4,14 @@ import {
   DEFAULT_SMRITI_SETTINGS,
   parseStoredSettings,
 } from "@/settings/types";
+import {
+  SYSTEM_DARK_THEME_ID,
+  SYSTEM_LIGHT_THEME_ID,
+  SYSTEM_THEME_ID,
+  defaultThemeId,
+  getThemeById,
+} from "@/themes/themes";
+import { belongsToWorkspace } from "@/database/workspaces";
 import { TwoFingerTapTracker } from "@/lib/touchGestures";
 
 describe("Smriti Settings & Touch Gestures", () => {
@@ -25,6 +33,9 @@ describe("Smriti Settings & Touch Gestures", () => {
         fullWidth: true,
         showItemCounts: true,
         defaultSketchTemplate: "dotted",
+        sketchDockStyle: "side-left",
+        sketchAutoAlignShapes: false,
+        enableNoteContextMenu: true,
         workbenchShowGrid: false,
         touchTwoFingerContextMenu: false,
         unknownKey: "ignored",
@@ -43,6 +54,9 @@ describe("Smriti Settings & Touch Gestures", () => {
       fullWidth: true,
       showItemCounts: true,
       defaultSketchTemplate: "dotted",
+      sketchDockStyle: "side-left",
+      sketchAutoAlignShapes: false,
+      enableNoteContextMenu: true,
       workbenchShowGrid: false,
       touchTwoFingerContextMenu: false,
     });
@@ -55,9 +69,28 @@ describe("Smriti Settings & Touch Gestures", () => {
         pageIndicatorPlacement: "bottom",
         outlinePosition: "center",
         editorFont: "comic",
+        sketchDockStyle: "floating-bad",
       }),
     );
     expect(invalidEnum).toEqual(DEFAULT_SMRITI_SETTINGS);
+    expect(DEFAULT_SMRITI_SETTINGS.enableNoteContextMenu).toBe(false);
+    expect(DEFAULT_SMRITI_SETTINGS.sketchDockStyle).toBe("pill-bottom");
+    expect(DEFAULT_SMRITI_SETTINGS.sketchAutoAlignShapes).toBe(true);
+    expect(DEFAULT_SMRITI_SETTINGS.appStyle).toBe("notion");
+    expect(parseStoredSettings(JSON.stringify({ appStyle: "studio" })).appStyle).toBe("studio");
+    expect(parseStoredSettings(JSON.stringify({ appStyle: "glass" })).appStyle).toBe("glass");
+    expect(parseStoredSettings(JSON.stringify({ appStyle: "brutal" })).appStyle).toBe("brutal");
+    expect(parseStoredSettings(JSON.stringify({ appStyle: "bad-style" })).appStyle).toBe("notion");
+
+    // Default theme is system and resolves cleanly to Notion Light / Notion Dark
+    expect(defaultThemeId).toBe(SYSTEM_THEME_ID);
+    expect(getThemeById("system", false).id).toBe(SYSTEM_LIGHT_THEME_ID);
+    expect(getThemeById("system", true).id).toBe(SYSTEM_DARK_THEME_ID);
+
+    // Workspace membership resolves unassigned legacy records to default workspace
+    expect(belongsToWorkspace(null, "ws-default", "ws-default")).toBe(true);
+    expect(belongsToWorkspace(undefined, "ws-second", "ws-default")).toBe(false);
+    expect(belongsToWorkspace("ws-second", "ws-second", "ws-default")).toBe(true);
 
     // Migrates legacy unified menuStyle cleanly when separate keys are absent.
     const migrated = parseStoredSettings(JSON.stringify({ menuStyle: "notion" }));

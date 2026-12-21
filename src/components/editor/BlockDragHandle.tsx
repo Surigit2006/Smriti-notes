@@ -11,7 +11,8 @@ import {
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/react";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { FilePlus2, FileText, GripVertical, PenTool, Plus } from "lucide-react";
+import { FilePlus2, FileText, GripVertical, Plus } from "lucide-react";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { usePageNavigation } from "./PageNavigationContext";
@@ -47,7 +48,13 @@ interface HoveredBlock {
 function resolveTopLevelBlockAtY(
   editor: Editor,
   clientY: number,
-): { pos: number; node: ProseMirrorNode; rect: DOMRect } | null {
+): {
+  pos: number;
+  node: ProseMirrorNode;
+  rect: DOMRect;
+  alignTop: number;
+  alignHeight: number;
+} | null {
   if (editor.isDestroyed) return null;
   const dom = editor.view.dom;
   const children = Array.from(dom.children) as HTMLElement[];
@@ -73,7 +80,30 @@ function resolveTopLevelBlockAtY(
     const node = editor.state.doc.nodeAt(topPos);
     if (!node) return null;
     const rect = matchedEl.getBoundingClientRect();
-    return { pos: topPos, node, rect };
+
+    let alignTop = rect.top;
+    let alignHeight = Math.min(28, rect.height);
+
+    if (node.type.name === "pageBlock") {
+      const innerBtn =
+        (matchedEl.querySelector("[data-page-block-id]") as HTMLElement | null) ??
+        (matchedEl.firstElementChild as HTMLElement | null);
+      if (innerBtn) {
+        const innerRect = innerBtn.getBoundingClientRect();
+        alignTop = innerRect.top;
+        alignHeight = innerRect.height;
+      }
+    } else if (typeof window !== "undefined") {
+      const cs = window.getComputedStyle(matchedEl);
+      const paddingTop = parseFloat(cs.paddingTop) || 0;
+      const parsedLineHeight = parseFloat(cs.lineHeight);
+      if (Number.isFinite(parsedLineHeight) && parsedLineHeight > 0) {
+        alignTop = rect.top + paddingTop;
+        alignHeight = Math.min(Math.max(20, parsedLineHeight), rect.height);
+      }
+    }
+
+    return { pos: topPos, node, rect, alignTop, alignHeight };
   } catch {
     return null;
   }
@@ -85,7 +115,7 @@ export default function BlockDragHandle({
   noteId,
   noteUpdatedAt,
 }: BlockDragHandleProps) {
-  const isMobile = useIsMobile();
+  const isMobile = useIsMobile(1024);
   const { currentNoteId, onOpenPagePicker, onCreateSubpage } =
     usePageNavigation();
   const isMounted = useSyncExternalStore(
@@ -127,9 +157,9 @@ export default function BlockDragHandle({
       setHovered({
         pos: found.pos,
         node: found.node,
-        top: found.rect.top - containerRect.top + container.scrollTop,
-        left: Math.max(8, found.rect.left - containerRect.left - 52),
-        height: Math.min(28, found.rect.height),
+        top: found.alignTop - containerRect.top + container.scrollTop,
+        left: Math.max(8, found.rect.left - containerRect.left - 50),
+        height: found.alignHeight,
       });
     },
     [editor, handlerOpen, menuOpen, scrollContainerRef],
@@ -453,10 +483,10 @@ export default function BlockDragHandle({
         <div
           ref={gutterRef}
           style={{
-            top: hovered.top + Math.max(0, (hovered.height - 24) / 2),
+            top: hovered.top + (hovered.height - 24) / 2,
             left: hovered.left,
           }}
-          className="absolute z-20 flex items-center gap-0.5 rounded-lg py-0.5 pr-0.5 text-[var(--muted)]"
+          className="absolute z-20 flex items-center gap-0.5 rounded-lg pr-0.5 text-[var(--muted)]"
         >
           <button
             ref={plusBtnRef}
@@ -613,8 +643,8 @@ export default function BlockDragHandle({
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--accent)] transition-colors hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)] focus-visible:outline-none"
                     >
-                      <PenTool className="h-3.5 w-3.5 shrink-0" />
-                      <span>New sketchbook subpage</span>
+                      <SketchPageIcon size={14} className="shrink-0" />
+                      <span>New sketch page</span>
                     </button>
                   </>
                 )}

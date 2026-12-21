@@ -25,10 +25,10 @@ export async function getWorkbenches(): Promise<LocalWorkbench[]> {
 }
 
 export async function createWorkbench(
-  title = "Untitled Workbench",
+  title = "Workbench 1",
 ): Promise<LocalWorkbench> {
   const note = await createLocalNote(
-    title.trim() || "Untitled Workbench",
+    title.trim() || "Workbench 1",
     "",
     null,
     null,

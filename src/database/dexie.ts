@@ -22,9 +22,23 @@ export interface SketchbookSheet {
   backgroundAssetId?: string | null;
 }
 
+export interface LocalWorkspace {
+  id: string;
+  ownerId?: string | null;
+  name: string;
+  icon?: string | null;
+  isDefault?: boolean;
+  isTrashed?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  serverUpdatedAt?: string | null;
+  syncStatus: "synced" | "pending";
+}
+
 export interface LocalNote {
   id: string;
   ownerId?: string | null;
+  workspaceId?: string | null;
   folderId: string | null;
   parentId?: string | null;
   title: string;
@@ -52,6 +66,7 @@ export interface LocalNote {
 export interface LocalFolder {
   id: string;
   ownerId?: string | null;
+  workspaceId?: string | null;
   name: string;
   isTrashed: boolean;
   isPrivate?: boolean;
@@ -90,6 +105,7 @@ export type StickyColor =
 export interface LocalStickyNote {
   id: string;
   ownerId?: string | null;
+  workspaceId?: string | null;
   content: string;
   color: StickyColor;
   isPinned: boolean;
@@ -109,7 +125,20 @@ export type WorkbenchCardType =
   | "link"
   | "file";
 
-export type WorkbenchFontFamily = "virgil" | "sans" | "mono";
+export type WorkbenchFontFamily =
+  | "virgil"
+  | "sans"
+  | "serif"
+  | "mono"
+  | "script";
+
+export type ScrapbookClipVariant =
+  | "sticky"
+  | "torn-paper"
+  | "clipped-note"
+  | "taped-note";
+
+export type ScrapbookClipFastener = "binder-clip" | "washi-tape" | "pin" | "none";
 
 export interface WorkbenchCard {
   id: string;
@@ -124,6 +153,10 @@ export interface WorkbenchCard {
   assetId?: string | null;
   noteId?: string | null;
   color?: StickyColor;
+  clipVariant?: ScrapbookClipVariant;
+  clipFastener?: ScrapbookClipFastener;
+  clipPaperTone?: "kraft" | "cream" | "sage" | "sky" | "rose" | "white";
+  rotation?: number;
   mime?: string;
   fileName?: string;
   fileSize?: number;
@@ -142,13 +175,19 @@ export interface WorkbenchEdge {
 
 export type WorkbenchSketchTool =
   | "pen"
+  | "fountain"
+  | "pencil"
+  | "brush"
   | "highlighter"
   | "rect"
   | "diamond"
   | "ellipse"
+  | "triangle"
   | "line"
   | "arrow"
   | "text";
+
+export type SketchPencilTexture = "graphite" | "sketch-core" | "velvet";
 
 export interface WorkbenchStroke {
   id: string;
@@ -156,13 +195,15 @@ export interface WorkbenchStroke {
   pressures?: number[];
   color: string;
   width: number;
+  opacity?: number;
   tool: WorkbenchSketchTool;
+  pencilTexture?: SketchPencilTexture;
   x?: number;
   y?: number;
   endX?: number;
   endY?: number;
   fillColor?: string;
-  fillStyle?: "none" | "hachure" | "solid";
+  fillStyle?: "none" | "hachure" | "cross-hatch" | "solid";
   strokeStyle?: "solid" | "dashed" | "dotted";
   roughness?: number;
   seed?: number;
@@ -174,8 +215,15 @@ export interface WorkbenchStroke {
 export interface SketchbookData {
   version: 1;
   mode: SketchbookMode;
+  sketchEngine?: "draw" | "design";
   layoutMode: SketchbookLayoutMode;
   canvasTemplate?: SketchbookPaperTemplate;
+  paperTint?: "default" | "ivory" | "blueprint" | "obsidian";
+  excalidrawScene?: {
+    elements: unknown[];
+    appState?: Record<string, unknown>;
+    files?: Record<string, unknown>;
+  } | null;
   sheets: SketchbookSheet[];
   strokes: WorkbenchStroke[];
   cards: WorkbenchCard[];
@@ -242,6 +290,7 @@ export interface SyncMetaEntry {
 }
 
 class SmritiDatabase extends Dexie {
+  workspaces!: Table<LocalWorkspace, string>;
   notes!: Table<LocalNote, string>;
   folders!: Table<LocalFolder, string>;
   assets!: Table<LocalAsset, string>;
@@ -417,6 +466,21 @@ class SmritiDatabase extends Dexie {
       folders: "id, ownerId, name, isTrashed, updatedAt, syncStatus",
       assets: "id, ownerId, noteId, createdAt, syncStatus",
       stickyNotes: "id, ownerId, isPinned, updatedAt, syncStatus",
+      workbenches: "id, updatedAt",
+      syncOutbox: "++seq, [entityType+entityId], entityType, entityId, createdAt",
+      syncMeta: "key",
+      collabDocs: "noteId, updatedAt",
+      collabMessages: "id, noteId, seq, clientMutationId, syncState",
+    });
+
+    // Version 12: Multi-workspace support (workspaces table + workspaceId indexes).
+    this.version(12).stores({
+      workspaces: "id, ownerId, name, isDefault, isTrashed, updatedAt, syncStatus",
+      notes:
+        "id, ownerId, workspaceId, folderId, parentId, kind, isPinned, isTrashed, updatedAt, lastOpenedAt, syncStatus",
+      folders: "id, ownerId, workspaceId, name, isTrashed, updatedAt, syncStatus",
+      assets: "id, ownerId, noteId, createdAt, syncStatus",
+      stickyNotes: "id, ownerId, workspaceId, isPinned, updatedAt, syncStatus",
       workbenches: "id, updatedAt",
       syncOutbox: "++seq, [entityType+entityId], entityType, entityId, createdAt",
       syncMeta: "key",

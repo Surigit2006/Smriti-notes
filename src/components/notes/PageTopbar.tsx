@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Editor } from "@tiptap/react";
 import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import { useOptionalCollab } from "@/components/collab/CollabContext";
 import {
   AlignCenter,
@@ -13,6 +14,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   Ban,
   Bold,
   Bookmark,
@@ -24,14 +26,20 @@ import {
   Code2,
   Columns2,
   Copy,
+  Eye,
+  FileCode2,
+  FileDown,
   FilePlus2,
   FileText,
+  FileUp,
   Film,
+  Hash,
   Heading,
   Heading1,
   Heading2,
   Heading3,
   Image as ImageIcon,
+  Indent,
   Italic,
   Keyboard,
   Link2,
@@ -42,13 +50,17 @@ import {
   MessageSquareQuote,
   Minus,
   MoreHorizontal,
+  Outdent,
   PanelTop,
+  Paperclip,
   PenTool,
   Pilcrow,
   Quote,
   Redo2,
   RemoveFormatting,
+  Sigma,
   SlidersHorizontal,
+  Smile,
   Split,
   Star,
   Strikethrough,
@@ -71,18 +83,20 @@ import {
   TABLE_CELL_COLORS,
   applyTableBackground,
   insertBookmarkToEditor,
+  insertFileAttachmentToEditor,
   insertImageFileToEditor,
   insertVideoFileToEditor,
   insertVideoUrlToEditor,
   subscribeEditorMediaAction,
   type TableBgTarget,
 } from "@/components/editor/mediaAndTableActions";
+import { UnifiedEmojiPicker } from "@/components/emoji/UnifiedEmojiPicker";
+import {
+  htmlToMarkdown,
+  markdownToHtml,
+} from "@/lib/editor/markdownConversion";
 import { useSmritiSettings } from "@/settings/SettingsProvider";
-import type {
-  EditorFontStyle,
-  OutlinePosition,
-  PageIndicatorPlacement,
-} from "@/settings/types";
+import type { EditorFontStyle } from "@/settings/types";
 
 interface PageTopbarProps {
   note: LocalNote;
@@ -98,6 +112,7 @@ interface PageTopbarProps {
   ) => Promise<LocalNote | null>;
   onTogglePin?: () => void;
   onTrashNote?: () => void;
+  onGoHome?: () => void;
 }
 
 function formatEditedLabel(iso: string | undefined): string {
@@ -156,7 +171,8 @@ export default function PageTopbar({
 }: PageTopbarProps) {
   const { settings, updateSetting } = useSmritiSettings();
   const collab = useOptionalCollab();
-  const { onOpenPagePicker } = usePageNavigation();
+  const pageNav = usePageNavigation();
+  const { onOpenPagePicker } = pageNav;
   const canCopyContents =
     !collab?.isPublic || collab.publicAllowCopy || collab.canManageSharingDoc;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -171,6 +187,10 @@ export default function PageTopbar({
   const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
+  const [emojiPopoverOpen, setEmojiPopoverOpen] = useState(false);
+  const [markdownImportOpen, setMarkdownImportOpen] = useState(false);
+  const [markdownDraft, setMarkdownDraft] = useState("");
+  const [copiedMd, setCopiedMd] = useState(false);
   const [linkAnchorPos, setLinkAnchorPos] = useState<{
     top: number;
     left: number;
@@ -180,6 +200,7 @@ export default function PageTopbar({
   const dotsBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const fileAttachmentInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return subscribeEditorMediaAction((action) => {
@@ -190,6 +211,12 @@ export default function PageTopbar({
         setVideoModalOpen(true);
       } else if (action === "insert-bookmark") {
         setBookmarkModalOpen(true);
+      } else if (action === "insert-file") {
+        fileAttachmentInputRef.current?.click();
+      } else if (action === "insert-emoji") {
+        setEmojiPopoverOpen(true);
+      } else if (action === "import-markdown") {
+        setMarkdownImportOpen(true);
       }
     });
   }, [editor]);
@@ -287,12 +314,12 @@ export default function PageTopbar({
     }
     const rect = dotsBtnRef.current?.getBoundingClientRect();
     if (rect && typeof window !== "undefined") {
-      const menuW = 324;
+      const menuW = Math.min(324, window.innerWidth - 16);
       setMenuPos({
         top: Math.min(rect.bottom + 6, window.innerHeight - 240),
         left: Math.max(
-          12,
-          Math.min(rect.right - menuW, window.innerWidth - menuW - 12),
+          8,
+          Math.min(rect.right - menuW, window.innerWidth - menuW - 8),
         ),
       });
     }
@@ -312,6 +339,74 @@ export default function PageTopbar({
     await insertImageFileToEditor(editor, file, note.id);
     e.target.value = "";
     setMenuOpen(false);
+  };
+
+  const handleFileAttachmentChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !editor) return;
+    await insertFileAttachmentToEditor(editor, file, note.id);
+    e.target.value = "";
+    setMenuOpen(false);
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!editor) return;
+    const md = htmlToMarkdown(editor.getHTML(), liveTitle);
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(md);
+      ok = true;
+    } catch {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = md;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedMd(true);
+      setTimeout(() => setCopiedMd(false), 1600);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    if (!editor) return;
+    const md = htmlToMarkdown(editor.getHTML(), liveTitle);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = (liveTitle.trim() || "note")
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, "-")
+      .replace(/^-|-$/g, "");
+    a.href = url;
+    a.download = `${safeName || "note"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setMenuOpen(false);
+  };
+
+  const handleImportMarkdownSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editor || !markdownDraft.trim()) return;
+    const html = markdownToHtml(markdownDraft);
+    if (html) {
+      editor.chain().focus().insertContent(html).run();
+    }
+    setMarkdownDraft("");
+    setMarkdownImportOpen(false);
   };
 
   const handleCopyContent = async () => {
@@ -347,20 +442,21 @@ export default function PageTopbar({
 
   return (
     <header
-      className={`@container relative z-30 h-[var(--topbar-height)] shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface)]/80 px-2.5 text-[var(--foreground)] backdrop-blur-md sm:px-4 ${
+      className={`smriti-app-topbar smriti-collapsed-topbar-pad @container relative z-30 h-[var(--topbar-height)] shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface)]/80 px-2.5 text-[var(--foreground)] backdrop-blur-md sm:px-4 ${
         showInlineTools
           ? "flex items-center justify-between gap-1.5 @[1080px]:grid @[1080px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
           : "flex items-center justify-between gap-2"
       }`}
     >
-      {/* Left: Page hierarchy (slash-separated hover/click Notion breadcrumb) */}
+      {/* Left: Page hierarchy (OS provides Back navigation on Mobile/Tablet) */}
       <div
-        className={`min-w-0 ${
+        className={`flex min-w-0 items-center gap-1 ${
           showInlineTools
-            ? "max-w-[30%] shrink @[640px]:max-w-[36%] @[1080px]:max-w-full @[1080px]:justify-self-start"
+            ? "max-w-[34%] shrink @[640px]:max-w-[38%] @[1080px]:max-w-full @[1080px]:justify-self-start"
             : "flex-1"
         }`}
       >
+        <div className="min-w-0 flex-1">
         {settings.pageIndicatorPlacement === "topbar" ? (
           <NotionPagesMenu
             currentNote={note}
@@ -370,6 +466,7 @@ export default function PageTopbar({
             align="left"
             onOpenNoteById={onOpenNoteById}
             onCreateSubpage={onCreateSubpage}
+            onDeleteSubpage={pageNav.onDeleteOwnedSubpage}
           />
         ) : (
           <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--muted)]">
@@ -383,13 +480,14 @@ export default function PageTopbar({
             </span>
           </div>
         )}
+        </div>
       </div>
 
-      {/* Center: Editor tools aligned cleanly in the middle of the topbar (hidden on very small containers to avoid overlap; full tools live in •••) */}
+      {/* Center: Editor tools aligned cleanly in the middle of the topbar (desktop lg+; mobile/tablet use bottom toolbar) */}
       {showInlineTools && editor && (
         <div
           data-testid="topbar-inline-tools"
-          className="hidden @[460px]:flex min-w-0 flex-1 items-center justify-center overflow-hidden @[1080px]:justify-self-center"
+          className="hidden lg:flex min-w-0 flex-1 items-center justify-center overflow-hidden @[1080px]:justify-self-center"
         >
           <EditorToolbar editor={editor} noteId={note.id} embedded />
         </div>
@@ -429,6 +527,7 @@ export default function PageTopbar({
         <button
           ref={dotsBtnRef}
           type="button"
+          data-testid="topbar-three-dots-btn"
           onMouseDown={(e) => e.preventDefault()}
           onClick={openThreeDotsMenu}
           title={
@@ -438,7 +537,7 @@ export default function PageTopbar({
           }
           aria-label="Page tools and settings"
           aria-expanded={menuOpen}
-          className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+          className={`hidden lg:inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
             menuOpen
               ? "bg-[var(--active)] text-[var(--foreground)]"
               : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
@@ -457,7 +556,7 @@ export default function PageTopbar({
               position: "fixed",
               top: menuPos.top,
               left: menuPos.left,
-              width: 324,
+              width: "min(324px, calc(100vw - 16px))",
               zIndex: 99999,
             }}
             data-testid="topbar-three-dots-menu"
@@ -817,6 +916,58 @@ export default function PageTopbar({
                     </button>
                     <button
                       type="button"
+                      title="Inline math ($...$)"
+                      onClick={() => {
+                        editor.chain().focus().insertInlineMath("E = mc^2").run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn()}
+                    >
+                      <Sigma className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Insert tag (#)"
+                      onClick={() => {
+                        editor.chain().focus().insertTagPill("tag").run();
+                        setMenuOpen(false);
+                      }}
+                      className={toolBtn()}
+                    >
+                      <Hash className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Indent block (Tab)"
+                      onClick={() => editor.chain().focus().indentBlock().run()}
+                      className={toolBtn()}
+                    >
+                      <Indent className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Outdent block (Shift+Tab)"
+                      onClick={() => editor.chain().focus().outdentBlock().run()}
+                      className={toolBtn()}
+                    >
+                      <Outdent className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Toggle invisible marks (¶ · →)"
+                      onClick={() => {
+                        editor.chain().focus().toggleInvisibles().run();
+                        setToolbarTick((t) => t + 1);
+                      }}
+                      className={toolBtn(
+                        toolbarTick >= 0 &&
+                          Boolean(editor.storage.invisibleCharacters?.enabled),
+                      )}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       title="Insert today's date"
                       onClick={() => {
                         const formatted = new Date().toLocaleDateString(
@@ -908,6 +1059,43 @@ export default function PageTopbar({
                       <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
                       <span className="truncate">Excalidraw</span>
                     </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-file"
+                      onClick={() => fileAttachmentInputRef.current?.click()}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Paperclip className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Attach file</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-math"
+                      onClick={() => {
+                        editor
+                          .chain()
+                          .focus()
+                          .insertBlockMath("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}")
+                          .run();
+                        setMenuOpen(false);
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Sigma className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Equation (LaTeX)</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="topbar-tool-emoji"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setEmojiPopoverOpen(true);
+                      }}
+                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
+                    >
+                      <Smile className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">Insert emoji</span>
+                    </button>
                     {onOpenPagePicker && (
                       <button
                         type="button"
@@ -935,8 +1123,8 @@ export default function PageTopbar({
                         }}
                         className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--foreground)] transition-colors hover:bg-[var(--hover)]"
                       >
-                        <PenTool className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
-                        <span className="truncate">Sketch subpage</span>
+                        <SketchPageIcon size={14} className="shrink-0 text-[var(--muted)]" />
+                        <span className="truncate">Sketch page</span>
                       </button>
                     )}
                   </div>
@@ -1176,79 +1364,61 @@ export default function PageTopbar({
                   />
                 </div>
               </div>
-
-              {/* Page indicator placement */}
-              <div className="mt-3">
-                <div className="mb-1 text-[11px] text-[var(--muted)]">
-                  Page & subpages indicator
-                </div>
-                <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
-                  {(
-                    [
-                      { id: "topbar", label: "Topbar" },
-                      { id: "page-left", label: "Left" },
-                      { id: "page-right", label: "Right" },
-                      { id: "hidden", label: "Off" },
-                    ] as Array<{ id: PageIndicatorPlacement; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() =>
-                        updateSetting("pageIndicatorPlacement", opt.id)
-                      }
-                      className={segmentedBtn(
-                        settings.pageIndicatorPlacement === opt.id,
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Outline minimap placement */}
-              <div className="mt-2.5">
-                <div className="mb-1 text-[11px] text-[var(--muted)]">
-                  Outline minimap
-                </div>
-                <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
-                  {(
-                    [
-                      { id: "right", label: "Right" },
-                      { id: "left", label: "Left" },
-                      { id: "hidden", label: "Off" },
-                    ] as Array<{ id: OutlinePosition; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => updateSetting("outlinePosition", opt.id)}
-                      className={segmentedBtn(
-                        settings.outlinePosition === opt.id,
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
 
             {/* Page Actions */}
             <div className="space-y-0.5 text-xs">
               {canCopyContents && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyContent()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                  >
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
+                    )}
+                    <span>{copied ? "Copied page contents" : "Copy page contents"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="topbar-copy-markdown"
+                    onClick={() => void handleCopyMarkdown()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                  >
+                    {copiedMd ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--success)]" />
+                    ) : (
+                      <FileCode2 className="h-3.5 w-3.5 text-[var(--muted)]" />
+                    )}
+                    <span>{copiedMd ? "Copied Markdown" : "Copy as Markdown"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="topbar-export-markdown"
+                    onClick={handleExportMarkdown}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                  >
+                    <FileDown className="h-3.5 w-3.5 text-[var(--muted)]" />
+                    <span>Export Markdown (.md)</span>
+                  </button>
+                </>
+              )}
+
+              {editor?.isEditable && (
                 <button
                   type="button"
-                  onClick={() => void handleCopyContent()}
+                  data-testid="topbar-import-markdown"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setMarkdownImportOpen(true);
+                  }}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
                 >
-                  {copied ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-[var(--muted)]" />
-                  )}
-                  <span>{copied ? "Copied page contents" : "Copy page contents"}</span>
+                  <FileUp className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  <span>Import Markdown…</span>
                 </button>
               )}
 
@@ -1266,6 +1436,21 @@ export default function PageTopbar({
                 >
                   <FilePlus2 className="h-3.5 w-3.5 text-[var(--muted)]" />
                   <span>Add subpage</span>
+                </button>
+              )}
+
+              {note.parentId && pageNav.onConvertSubpageToPrimary && (
+                <button
+                  type="button"
+                  data-testid="topbar-convert-to-primary-btn"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void pageNav.onConvertSubpageToPrimary?.(note.id, null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hover)]"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5 text-[var(--muted)]" />
+                  <span>Convert to primary page</span>
                 </button>
               )}
 
@@ -1318,6 +1503,83 @@ export default function PageTopbar({
         className="hidden"
         onChange={(e) => void handleImageFileChange(e)}
       />
+
+      <input
+        ref={fileAttachmentInputRef}
+        type="file"
+        data-testid="file-attachment-input"
+        className="hidden"
+        onChange={(e) => void handleFileAttachmentChange(e)}
+      />
+
+      {editor && emojiPopoverOpen && typeof document !== "undefined" &&
+        createPortal(
+          <div className="fixed inset-0 z-[10030] flex items-center justify-center bg-black/25 p-4">
+            <button
+              type="button"
+              aria-label="Close emoji picker"
+              onClick={() => setEmojiPopoverOpen(false)}
+              className="absolute inset-0 cursor-default"
+            />
+            <div
+              data-testid="editor-emoji-popover"
+              className="ds-popover relative z-10 w-80 p-3"
+            >
+              <UnifiedEmojiPicker
+                showRandom
+                onSelect={(emoji) => {
+                  editor.chain().focus().insertContent(emoji).run();
+                  setEmojiPopoverOpen(false);
+                }}
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {editor && markdownImportOpen && typeof document !== "undefined" &&
+        createPortal(
+          <div className="fixed inset-0 z-[10030] flex items-center justify-center bg-[var(--scrim)] p-4">
+            <button
+              type="button"
+              aria-label="Close markdown import"
+              onClick={() => setMarkdownImportOpen(false)}
+              className="absolute inset-0 cursor-default"
+            />
+            <form
+              onSubmit={handleImportMarkdownSubmit}
+              data-testid="markdown-import-modal"
+              className="ds-modal relative z-10 w-full max-w-lg space-y-3 p-4"
+            >
+              <div className="text-sm font-semibold">Import Markdown</div>
+              <textarea
+                value={markdownDraft}
+                onChange={(e) => setMarkdownDraft(e.target.value)}
+                rows={8}
+                autoFocus
+                placeholder="Paste Markdown headings, lists, code fences, or tables..."
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 font-mono text-xs focus:border-[var(--accent)] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMarkdownImportOpen(false)}
+                  className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--hover)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!markdownDraft.trim()}
+                  className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-foreground)] disabled:opacity-50"
+                >
+                  Insert into page
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
 
       {editor && (
         <>

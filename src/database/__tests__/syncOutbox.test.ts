@@ -78,17 +78,25 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     expect(outbox[0]?.operation).toBe("delete");
   });
 
-  it("claims unowned guest data on first login and isolates on account switch", async () => {
+  it("clears unlogged-in guest data on first login and isolates on account switch", async () => {
     const folder = await createLocalFolder("Ideas");
-    const note = await createLocalNote("Guest Note", "<p>draft</p>", folder.id);
-    await db.syncOutbox.clear();
+    await createLocalNote("Guest Note", "<p>draft</p>", folder.id);
+    expect(await db.notes.count()).toBe(1);
+    expect(await db.folders.count()).toBe(1);
 
-    const claimed = await prepareLocalWorkspaceForUser("user_A");
-    expect(claimed.switchedAccount).toBe(false);
-    expect(claimed.claimedCount).toBe(2);
+    const prepared = await prepareLocalWorkspaceForUser("user_A");
+    expect(prepared.switchedAccount).toBe(true);
+    expect(prepared.claimedCount).toBe(0);
+    expect(await db.notes.count()).toBe(0);
+    expect(await db.folders.count()).toBe(0);
+    expect(await db.syncOutbox.count()).toBe(0);
+    expect((await db.syncMeta.get("activeUserId"))?.value).toBe("user_A");
 
-    expect((await db.notes.get(note.id))?.ownerId).toBe("user_A");
-    expect((await db.syncOutbox.toArray()).length).toBe(2);
+    // Re-preparing for the same logged-in user preserves their data.
+    const cloudNote = await createLocalNote("Cloud A", "<p>saved</p>");
+    const sameUser = await prepareLocalWorkspaceForUser("user_A");
+    expect(sameUser.switchedAccount).toBe(false);
+    expect((await db.notes.get(cloudNote.id))?.ownerId).toBe("user_A");
 
     const switched = await prepareLocalWorkspaceForUser("user_B");
     expect(switched.switchedAccount).toBe(true);
@@ -101,6 +109,7 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     vi.stubGlobal("window", globalThis);
     vi.stubGlobal("navigator", { onLine: true });
 
+    await db.syncMeta.put({ key: "activeUserId", value: "user_sync_1" });
     const note = await createLocalNote("Offline Note", "<p>local</p>");
     const serverTime = new Date().toISOString();
 
@@ -180,6 +189,7 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     vi.stubGlobal("window", globalThis);
     vi.stubGlobal("navigator", { onLine: true });
 
+    await db.syncMeta.put({ key: "activeUserId", value: "u1" });
     const note = await createLocalNote("Note with image", "");
     const blob = new Blob(["hello-image"], { type: "image/png" });
     const asset = await saveLocalAsset(note.id, blob, "image/png", "pic.png");
@@ -313,5 +323,13 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     const promotedChild = await db.notes.get(childPage.id);
     expect(promotedChild?.folderId).toBe(folder.id);
     expect(promotedChild?.parentId).toBeNull();
+  });
+
+  it("blocks creating untitled empty notes and auto-derives title from data", async () => {
+    await expect(createLocalNote("", "")).rejects.toThrow();
+    await expect(createLocalNote("Untitled Page", "")).rejects.toThrow();
+
+    const derived = await createLocalNote("", "<p>Actual note body</p>");
+    expect(derived.title).toBe("Actual note body");
   });
 });

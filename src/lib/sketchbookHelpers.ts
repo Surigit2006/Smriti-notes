@@ -31,6 +31,7 @@ export function createSketchbookSheet(
 export function createDefaultSketchbookData(
   mode: SketchbookMode = "notebook",
   template: SketchbookPaperTemplate = "grid",
+  sketchEngine?: "draw" | "design",
 ): SketchbookData {
   if (mode === "workbench") {
     return {
@@ -48,6 +49,7 @@ export function createDefaultSketchbookData(
   return {
     version: 1,
     mode: "notebook",
+    sketchEngine: sketchEngine ?? "draw",
     layoutMode: "infinite",
     canvasTemplate: template,
     sheets: [],
@@ -88,8 +90,13 @@ export function parseSketchbookData(
     return {
       version: 1,
       mode,
+      ...(parsed.sketchEngine === "draw" || parsed.sketchEngine === "design"
+        ? { sketchEngine: parsed.sketchEngine }
+        : {}),
       layoutMode,
       canvasTemplate,
+      ...(parsed.paperTint ? { paperTint: parsed.paperTint } : {}),
+      ...(parsed.excalidrawScene ? { excalidrawScene: parsed.excalidrawScene } : {}),
       sheets,
       strokes: Array.isArray(parsed.strokes) ? parsed.strokes : [],
       cards: Array.isArray(parsed.cards) ? parsed.cards : [],
@@ -143,7 +150,7 @@ export function getSketchbookSummary(note: LocalNote): string {
     const cardCount = data.cards.length;
     return `Workbench · ${cardCount} ${cardCount === 1 ? "item" : "items"} · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
   }
-  return `Sketchbook · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
+  return `Sketch Page · ${strokeCount} ${strokeCount === 1 ? "stroke" : "strokes"}`;
 }
 
 export function getSketchbookSearchText(note: LocalNote): string {

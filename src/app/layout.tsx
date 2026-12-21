@@ -7,6 +7,7 @@ import { SerwistProvider } from "./SerwistProvider";
 import ThemeScript from "@/themes/ThemeScript";
 import { SyncProvider } from "@/components/SyncProvider";
 import OfflineIndicator from "@/components/OfflineIndicator";
+import ThemePicker from "@/components/theme/ThemePicker";
 
 import "./globals.css";
 
@@ -73,6 +74,7 @@ export default function RootLayout({
             <SmritiSettingsProvider>
               <SyncProvider>
                 <OfflineIndicator />
+                <ThemePicker />
                 {children}
               </SyncProvider>
             </SmritiSettingsProvider>

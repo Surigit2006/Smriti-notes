@@ -6,10 +6,16 @@ export interface PageBlockOptions {
   HTMLAttributes: Record<string, unknown>;
 }
 
+export type PageBlockLinkMode = "owned" | "linked";
+
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     pageBlock: {
-      setPageBlock: (options: { pageId: string; title?: string }) => ReturnType;
+      setPageBlock: (options: {
+        pageId: string;
+        title?: string;
+        linkMode?: PageBlockLinkMode;
+      }) => ReturnType;
     };
   }
 }
@@ -47,6 +53,15 @@ export const PageBlock = Node.create<PageBlockOptions>({
         renderHTML: (attributes) => ({
           "data-page-title": attributes.title || "Untitled Page",
         }),
+      },
+      linkMode: {
+        default: "owned",
+        parseHTML: (element) =>
+          element.getAttribute("data-link-mode") === "linked"
+            ? "linked"
+            : "owned",
+        renderHTML: (attributes) =>
+          attributes.linkMode === "linked" ? { "data-link-mode": "linked" } : {},
       },
     };
   },

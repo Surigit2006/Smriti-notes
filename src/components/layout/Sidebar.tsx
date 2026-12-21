@@ -8,10 +8,10 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
 import {
   ChevronDown,
   ChevronRight,
+  ChevronsRight,
   Cloud,
   CloudOff,
   FileText,
@@ -23,26 +23,23 @@ import {
   Library,
   Loader2,
   Lock,
-  LogIn,
-  LogOut,
+  Menu,
   MoreHorizontal,
   PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
-  PenTool,
   Pin,
   Plus,
   RefreshCw,
   Search,
-  Settings,
   Trash2,
   Users,
 } from "lucide-react";
 
-import type { LocalFolder, LocalNote } from "@/database/dexie";
+import type { LocalFolder, LocalNote, LocalWorkspace } from "@/database/dexie";
 import { isWorkbenchSketchbook } from "@/lib/sketchbookHelpers";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
+import { WorkspaceAccountPanel } from "@/components/layout/WorkspaceAccountPanel";
 import NoteList, { NOTE_DRAG_TYPE } from "@/components/notes/NoteList";
-import ThemePicker from "@/components/theme/ThemePicker";
 import { useSyncStatus } from "@/components/SyncProvider";
 import { useOptionalSmritiSettings } from "@/settings/SettingsProvider";
 
@@ -50,7 +47,17 @@ interface SidebarProps {
   notes?: LocalNote[];
   trashedNotes?: LocalNote[];
   selectedNoteId: string | null;
-  activeView: "home" | "notes" | "library" | "workbench" | "trash";
+  activeView: "home" | "notes" | "workbench" | "library" | "trash" | "settings";
+  libraryOpen?: boolean;
+  trashOpen?: boolean;
+  isMobileDrawer?: boolean;
+
+  workspaces?: LocalWorkspace[];
+  activeWorkspace?: LocalWorkspace | null;
+  onSelectWorkspace?: (id: string) => void;
+  onCreateWorkspace?: (name: string) => Promise<void>;
+  onRenameWorkspace?: (id: string, name: string) => Promise<void>;
+  onDeleteWorkspace?: (id: string) => Promise<void>;
 
   onSelectNote: (note: LocalNote) => void;
   onOpenNoteMenu: (
@@ -66,6 +73,7 @@ interface SidebarProps {
   onOpenSearch?: () => void;
   onNewNote?: (folderId?: string | null) => void;
   onNewSketchbook?: (folderId?: string | null) => void;
+  onNewWorkbench?: () => void;
 
   /* Collections (folders). All optional so the parent never breaks. */
   folders?: LocalFolder[];
@@ -87,9 +95,6 @@ interface SidebarProps {
 const HOVER_OPEN_DELAY = 220; // ms before a hovered collection expands
 const HOVER_CLOSE_DELAY = 280; // ms before it collapses again
 const LOOSE = "__loose__"; // drop-target id for the plain "Notes" list
-
-const railButton =
-  "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]";
 
 const miniButton =
   "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--active)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]";
@@ -121,8 +126,17 @@ export default function Sidebar({
   notes = [],
   trashedNotes = [],
   folders = [],
+  workspaces = [],
+  activeWorkspace = null,
+  onSelectWorkspace,
+  onCreateWorkspace,
+  onRenameWorkspace,
+  onDeleteWorkspace,
   selectedNoteId,
   activeView,
+  libraryOpen = false,
+  trashOpen = false,
+  isMobileDrawer = false,
   onSelectNote,
   onOpenNoteMenu,
   onShowHome,
@@ -133,6 +147,7 @@ export default function Sidebar({
   onOpenSearch,
   onNewNote,
   onNewSketchbook,
+  onNewWorkbench,
   onSelectFolder,
   onCreateFolder,
   onRenameFolder,
@@ -140,18 +155,24 @@ export default function Sidebar({
   onMoveNoteToFolder,
   onCreateSubpage,
 }: SidebarProps) {
-  const router = useRouter();
   const showItemCounts =
     useOptionalSmritiSettings()?.settings.showItemCounts ?? false;
   const {
     user: syncUser,
     state: syncState,
-    pendingCount,
     triggerSync,
-    signOut,
   } = useSyncStatus();
 
   const [collapsed, setCollapsed] = useState(false);
+  const [hoverPreviewOpen, setHoverPreviewOpen] = useState(false);
+  const previewEnterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuEnterRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const createMenuLeaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const createMenuWrapRef = useRef<HTMLDivElement>(null);
+
   const [collectionsOpen, setCollectionsOpen] = useState(true);
 
   // Which collections are open: pinned by click, or temporarily by hover
@@ -172,9 +193,55 @@ export default function Sidebar({
 
   const [menu, setMenu] = useState<MenuState>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [accountMenuPos, setAccountMenuPos] = useState({ left: 8, bottom: 56 });
   const accountBtnRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  // Sync collapsed attribute for Notion-style topbar padding adjustment
+  useEffect(() => {
+    if (typeof document === "undefined" || isMobileDrawer) return;
+    document.documentElement.dataset.sidebarCollapsed = collapsed
+      ? "true"
+      : "false";
+    return () => {
+      document.documentElement.dataset.sidebarCollapsed = "false";
+    };
+  }, [collapsed, isMobileDrawer]);
+
+  // Ctrl+\ toggles collapsed sidebar on desktop (Notion shortcut)
+  useEffect(() => {
+    if (isMobileDrawer) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        event.key === "\\"
+      ) {
+        event.preventDefault();
+        setCollapsed((prev) => !prev);
+        setHoverPreviewOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileDrawer]);
+
+  useEffect(() => {
+    if (!createMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!createMenuWrapRef.current?.contains(event.target as Node)) {
+        setCreateMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCreateMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [createMenuOpen]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -189,7 +256,9 @@ export default function Sidebar({
       setAccountMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setAccountMenuOpen(false);
+      if (event.key === "Escape") {
+        setAccountMenuOpen(false);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
@@ -285,9 +354,19 @@ export default function Sidebar({
   }, [folders]);
 
   useEffect(() => {
+    const enterT = enterTimer.current;
+    const leaveT = leaveTimer.current;
+    const prevEnter = previewEnterTimerRef.current;
+    const prevLeave = previewLeaveTimerRef.current;
+    const createEnter = createMenuEnterRef.current;
+    const createLeave = createMenuLeaveRef.current;
     return () => {
-      if (enterTimer.current) clearTimeout(enterTimer.current);
-      if (leaveTimer.current) clearTimeout(leaveTimer.current);
+      if (enterT) clearTimeout(enterT);
+      if (leaveT) clearTimeout(leaveT);
+      if (prevEnter) clearTimeout(prevEnter);
+      if (prevLeave) clearTimeout(prevLeave);
+      if (createEnter) clearTimeout(createEnter);
+      if (createLeave) clearTimeout(createLeave);
     };
   }, []);
 
@@ -675,215 +754,196 @@ export default function Sidebar({
     );
   }
 
-  /* ------------------------------- Collapsed rail ---------------------------- */
+  /* -------------------------- Hover preview (Notion) ------------------------- */
 
-  if (collapsed) {
-    return (
-      <aside className="flex h-dvh w-[var(--sidebar-rail-width)] shrink-0 flex-col items-center border-r border-[var(--border)] bg-[var(--sidebar-background)] py-3">
-        <button
-          type="button"
-          onClick={() => setCollapsed(false)}
-          title="Expand sidebar"
-          aria-label="Expand sidebar"
-          className={railButton}
-        >
-          <PanelLeftOpen size={18} />
-        </button>
-
-        <div className="mt-6 flex flex-col items-center gap-2">
-          <button
-            type="button"
-            onClick={onShowHome ?? showAllNotes}
-            title="Home"
-            aria-label="Home"
-            className={`${railButton} ${
-              activeView === "home"
-                ? "bg-[var(--active)] text-[var(--foreground)]"
-                : ""
-            }`}
-          >
-            <Home size={18} />
-          </button>
-
-          {onShowLibrary && (
-            <button
-              type="button"
-              onClick={onShowLibrary}
-              title="Library"
-              aria-label="Library"
-              className={`${railButton} ${
-                activeView === "library"
-                  ? "bg-[var(--active)] text-[var(--foreground)]"
-                  : ""
-              }`}
-            >
-              <Library size={18} />
-            </button>
-          )}
-
-          {onShowWorkbench && (
-            <button
-              type="button"
-              onClick={onShowWorkbench}
-              title="Workbench"
-              aria-label="Workbench"
-              className={`${railButton} ${
-                activeView === "workbench"
-                  ? "bg-[var(--active)] text-[var(--foreground)]"
-                  : ""
-              }`}
-            >
-              <LayoutGrid size={18} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={showAllNotes}
-            title="Notes"
-            aria-label="Notes"
-            className={railButton}
-          >
-            <FileText size={18} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenSearch?.()}
-            title="Search (Ctrl+K)"
-            aria-label="Search"
-            className={railButton}
-          >
-            <Search size={18} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCollapsed(false)}
-            title="Pinned notes"
-            aria-label="Pinned notes"
-            className={railButton}
-          >
-            <Pin size={18} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCollapsed(false)}
-            title="Collections"
-            aria-label="Collections"
-            className={railButton}
-          >
-            <Folder size={18} />
-          </button>
-        </div>
-
-        <div className="mt-auto flex flex-col items-center gap-2">
-          <button
-            type="button"
-            onClick={onShowTrash}
-            title="Trash"
-            aria-label="Trash"
-            className={railButton}
-          >
-            <Trash2 size={18} />
-          </button>
-
-          <ThemePicker />
-
-          {syncUser ? (
-            <button
-              type="button"
-              onClick={() => void triggerSync()}
-              title={
-                syncState === "syncing"
-                  ? "Syncing…"
-                  : syncState === "offline"
-                    ? "Offline"
-                    : pendingCount > 0
-                      ? `${pendingCount} pending — click to sync`
-                      : `Synced (${syncUser.email})`
-              }
-              aria-label="Cloud sync status"
-              className={railButton}
-            >
-              {syncState === "syncing" ? (
-                <Loader2 size={18} className="animate-spin" />
-              ) : syncState === "offline" ? (
-                <CloudOff size={18} />
-              ) : (
-                <Cloud size={18} />
-              )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => router.push("/login")}
-              title="Sign in to sync"
-              aria-label="Login"
-              className={railButton}
-            >
-              <LogIn size={18} />
-            </button>
-          )}
-        </div>
-      </aside>
-    );
+  function openHoverPreview() {
+    if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
+    if (previewEnterTimerRef.current) clearTimeout(previewEnterTimerRef.current);
+    previewEnterTimerRef.current = setTimeout(() => {
+      setHoverPreviewOpen(true);
+    }, 60);
   }
 
-  /* --------------------------------- Expanded -------------------------------- */
+  function closeHoverPreviewDelayed() {
+    if (previewEnterTimerRef.current) clearTimeout(previewEnterTimerRef.current);
+    if (previewLeaveTimerRef.current) clearTimeout(previewLeaveTimerRef.current);
+    previewLeaveTimerRef.current = setTimeout(() => {
+      if (accountMenuOpen || createMenuOpen || menu || editingIdRef.current) {
+        return;
+      }
+      setHoverPreviewOpen(false);
+    }, 240);
+  }
 
-  return (
-    <aside className="flex h-dvh w-[var(--sidebar-width)] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar-background)] text-[var(--foreground)] transition-[width] duration-200">
-      {/* Brand */}
-      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between border-b border-[var(--border)]/60 px-3.5">
+  function openCreateMenuHover() {
+    if (createMenuLeaveRef.current) clearTimeout(createMenuLeaveRef.current);
+    if (createMenuEnterRef.current) clearTimeout(createMenuEnterRef.current);
+    createMenuEnterRef.current = setTimeout(() => setCreateMenuOpen(true), 90);
+  }
+
+  function closeCreateMenuHover() {
+    if (createMenuEnterRef.current) clearTimeout(createMenuEnterRef.current);
+    if (createMenuLeaveRef.current) clearTimeout(createMenuLeaveRef.current);
+    createMenuLeaveRef.current = setTimeout(() => setCreateMenuOpen(false), 220);
+  }
+
+  /* ------------------------------- Collapsed view (Notion) ------------------- */
+
+  const isCollapsedDesktop = collapsed && !isMobileDrawer;
+
+  const sidebarContent = (floatingPreview: boolean) => (
+    <aside
+      data-testid={floatingPreview ? "sidebar-floating-preview" : "sidebar-panel"}
+      onMouseEnter={floatingPreview ? openHoverPreview : undefined}
+      onMouseLeave={floatingPreview ? closeHoverPreviewDelayed : undefined}
+      className={
+        floatingPreview
+          ? "fixed left-2 top-12 z-[95] flex max-h-[calc(100dvh-64px)] w-[var(--sidebar-width)] flex-col overflow-visible rounded-2xl border border-[var(--border)] bg-[var(--sidebar-background)] text-[var(--foreground)] shadow-2xl ds-popover-enter"
+          : "flex h-dvh w-[var(--sidebar-width)] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar-background)] text-[var(--foreground)] transition-[width] duration-200"
+      }
+    >
+      {/* Brand Header + Quick Create (+) + Collapse/Lock */}
+      <div className="flex h-[var(--topbar-height)] shrink-0 items-center justify-between gap-1 border-b border-[var(--border)]/60 px-3">
         <button
           type="button"
-          onClick={onShowHome ?? showAllNotes}
-          className="truncate rounded-md text-left text-[15px] font-semibold tracking-tight"
+          onClick={() => {
+            (onShowHome ?? showAllNotes)();
+            if (floatingPreview) setHoverPreviewOpen(false);
+          }}
+          className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[15px] font-semibold tracking-tight hover:bg-[var(--hover)]"
         >
           Smriti Notes
         </button>
 
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
-          className={miniButton + " h-8 w-8"}
-        >
-          <PanelLeftClose size={16} />
-        </button>
-      </div>
-
-      {/* New note + New sketchbook + Home + Search */}
-      <div className="shrink-0 space-y-0.5 px-2 pb-2">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => newNoteIn(null)}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--hover)] active:bg-[var(--active)]"
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* Top-bar + Create New Menu (hover or click) */}
+          <div
+            ref={createMenuWrapRef}
+            className="relative"
+            onMouseEnter={openCreateMenuHover}
+            onMouseLeave={closeCreateMenuHover}
           >
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)]">
-              <Plus size={14} />
-            </span>
-            <span className="truncate">New page</span>
-          </button>
-
-          {onNewSketchbook && (
             <button
               type="button"
-              onClick={() => onNewSketchbook(null)}
-              title="New sketchbook"
-              aria-label="New sketchbook"
-              className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/80 px-2.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--hover)]"
+              data-testid="sidebar-quick-create-btn"
+              onClick={() => setCreateMenuOpen((prev) => !prev)}
+              title="Create new page, sketch, or workbench"
+              aria-label="Create new item"
+              aria-expanded={createMenuOpen}
+              className={miniButton + " h-7 w-7"}
             >
-              <PenTool size={13} className="text-[var(--accent)]" />
-              <span>Sketch</span>
+              <Plus size={16} />
+            </button>
+
+            {createMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Create new"
+                data-testid="sidebar-quick-create-menu"
+                className="ds-popover ds-popover-enter absolute right-0 top-[calc(100%+4px)] z-[110] w-52 p-1.5 text-[var(--foreground)]"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                  Create new
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="quick-create-page-btn"
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    if (floatingPreview) setHoverPreviewOpen(false);
+                    newNoteIn(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--hover)]"
+                >
+                  <FileText size={14} className="shrink-0 text-[var(--muted)]" />
+                  <span>New page</span>
+                </button>
+
+                {onNewSketchbook && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="quick-create-sketch-btn"
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      if (floatingPreview) setHoverPreviewOpen(false);
+                      onNewSketchbook(null);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--hover)]"
+                  >
+                    <SketchPageIcon
+                      size={14}
+                      className="shrink-0 text-[var(--accent)]"
+                    />
+                    <span>New sketch page</span>
+                  </button>
+                )}
+
+                {(onNewWorkbench || onShowWorkbench) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="quick-create-workbench-btn"
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      if (floatingPreview) setHoverPreviewOpen(false);
+                      if (onNewWorkbench) {
+                        onNewWorkbench();
+                      } else {
+                        onShowWorkbench?.();
+                      }
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--hover)]"
+                  >
+                    <LayoutGrid
+                      size={14}
+                      className="shrink-0 text-[var(--accent)]"
+                    />
+                    <span>New workbench</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!isMobileDrawer && (
+            <button
+              type="button"
+              data-testid={
+                floatingPreview ? "sidebar-lock-open-btn" : "sidebar-collapse-btn"
+              }
+              onClick={() => {
+                if (floatingPreview) {
+                  setCollapsed(false);
+                  setHoverPreviewOpen(false);
+                } else {
+                  setCollapsed(true);
+                  setHoverPreviewOpen(false);
+                }
+              }}
+              title={
+                floatingPreview
+                  ? "Lock sidebar open (Ctrl+\\)"
+                  : "Collapse sidebar (Ctrl+\\)"
+              }
+              aria-label={
+                floatingPreview ? "Lock sidebar open" : "Collapse sidebar"
+              }
+              className={miniButton + " h-7 w-7"}
+            >
+              {floatingPreview ? (
+                <ChevronsRight size={16} />
+              ) : (
+                <PanelLeftClose size={16} />
+              )}
             </button>
           )}
         </div>
+      </div>
 
+      {/* Primary Workspace Navigation */}
+      <div className="shrink-0 space-y-0.5 px-2 pb-2 pt-1.5">
         <button
           type="button"
           onClick={onShowHome ?? showAllNotes}
@@ -900,7 +960,7 @@ export default function Sidebar({
             type="button"
             onClick={onShowLibrary}
             className={`${navButton} ${
-              activeView === "library" ? activeStyle : inactiveStyle
+              libraryOpen ? activeStyle : inactiveStyle
             }`}
           >
             <Library size={15} className="ml-1 shrink-0" />
@@ -1041,7 +1101,7 @@ export default function Sidebar({
                 className={`flex items-center gap-1.5 px-2.5 pb-1.5 pt-1 ${sectionLabel}`}
               >
                 <FileText size={12} />
-                <span>Notes</span>
+                <span>Recent</span>
                 {showItemCounts && (
                   <span className="ml-auto font-normal">{looseNotes.length}</span>
                 )}
@@ -1098,21 +1158,14 @@ export default function Sidebar({
           </>
       </div>
 
-      {/* Bottom Notion-style footer bar: [Account + Status Icon v] [Settings] [Trash] */}
-      <div className="shrink-0 border-t border-[var(--border)] p-2">
+      {/* Bottom Notion-style footer bar: [Account + Status Icon v] [Trash] */}
+      <div className="relative shrink-0 border-t border-[var(--border)] p-2">
         <div className="flex items-center gap-1">
           <button
             ref={accountBtnRef}
             type="button"
             data-testid="sidebar-account-pill"
             onClick={() => {
-              const rect = accountBtnRef.current?.getBoundingClientRect();
-              if (rect && typeof window !== "undefined") {
-                setAccountMenuPos({
-                  left: Math.max(8, Math.min(rect.left, window.innerWidth - 256)),
-                  bottom: Math.max(8, window.innerHeight - rect.top + 6),
-                });
-              }
               setAccountMenuOpen((prev) => !prev);
             }}
             title={
@@ -1131,13 +1184,19 @@ export default function Sidebar({
             }`}
           >
             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--surface-subtle)] text-[10.5px] font-semibold text-[var(--foreground)] ring-1 ring-[var(--border)]">
-              {(syncUser?.name || syncUser?.email || "S")
+              {(
+                activeWorkspace?.name ||
+                syncUser?.name ||
+                syncUser?.email ||
+                "S"
+              )
                 .charAt(0)
                 .toUpperCase()}
             </span>
 
             <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
-              {syncUser ? syncUser.name || syncUser.email : "Local workspace"}
+              {activeWorkspace?.name ||
+                (syncUser ? syncUser.name || syncUser.email : "Personal Workspace")}
             </span>
 
             {syncState === "syncing" ? (
@@ -1169,8 +1228,6 @@ export default function Sidebar({
             <ChevronDown size={12} className="shrink-0 text-[var(--muted)]" />
           </button>
 
-          <ThemePicker />
-
           <button
             type="button"
             onClick={onShowTrash}
@@ -1178,7 +1235,7 @@ export default function Sidebar({
             aria-label="Trash"
             data-testid="sidebar-trash-button"
             className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors md:h-9 md:w-9 ${
-              activeView === "trash"
+              trashOpen
                 ? "bg-[var(--active)] text-[var(--foreground)]"
                 : "text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             }`}
@@ -1191,116 +1248,27 @@ export default function Sidebar({
             )}
           </button>
         </div>
-      </div>
 
-      {accountMenuOpen &&
-        typeof document !== "undefined" &&
-        createPortal(
+        {accountMenuOpen && (
           <div
             ref={accountMenuRef}
             role="menu"
-            aria-label="Account menu"
+            aria-label="Workspace and account menu"
             data-testid="sidebar-account-menu"
-            style={{
-              position: "fixed",
-              left: accountMenuPos.left,
-              bottom: accountMenuPos.bottom,
-              width: 244,
-              zIndex: 10020,
-            }}
-            className="ds-popover ds-popover-enter p-1.5 text-[var(--foreground)]"
+            className="ds-popover ds-popover-enter absolute bottom-[calc(100%+6px)] left-2 right-2 z-[120] max-h-[min(390px,calc(100dvh-110px))] overflow-y-auto overflow-x-hidden p-2 text-[var(--foreground)]"
           >
-            <div className="flex items-center gap-2.5 px-2.5 py-2">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-xs font-semibold ring-1 ring-[var(--border)]">
-                {(syncUser?.name || syncUser?.email || "S")
-                  .charAt(0)
-                  .toUpperCase()}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold">
-                  {syncUser ? syncUser.name || "Account" : "Local workspace"}
-                </div>
-                {syncUser?.email && (
-                  <div className="truncate text-[11px] text-[var(--muted)]">
-                    {syncUser.email}
-                  </div>
-                )}
-              </div>
-              {syncState === "offline" && (
-                <CloudOff
-                  size={14}
-                  aria-label="Offline"
-                  className="shrink-0 text-[var(--muted)]"
-                />
-              )}
-            </div>
-
-            <div className="my-1 h-px bg-[var(--border-subtle)]" />
-
-            {syncUser && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountMenuOpen(false);
-                  void triggerSync();
-                }}
-                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--hover)]"
-              >
-                <RefreshCw size={14} className="text-[var(--muted)]" />
-                <span>
-                  {pendingCount > 0
-                    ? `Sync now (${pendingCount})`
-                    : "Sync now"}
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setAccountMenuOpen(false);
-                window.dispatchEvent(new CustomEvent("smriti:open-settings"));
-              }}
-              className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--hover)]"
-            >
-              <Settings size={14} className="text-[var(--muted)]" />
-              <span>Settings</span>
-            </button>
-
-            <div className="my-1 h-px bg-[var(--border-subtle)]" />
-
-            {syncUser ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountMenuOpen(false);
-                  void signOut();
-                }}
-                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs text-[var(--muted-strong)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-              >
-                <LogOut size={14} className="text-[var(--muted)]" />
-                <span>Log out</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountMenuOpen(false);
-                  router.push("/login");
-                }}
-                className="flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--hover)]"
-              >
-                <LogIn size={14} />
-                <span>Sign in to sync</span>
-              </button>
-            )}
-          </div>,
-          document.body,
+            <WorkspaceAccountPanel
+              workspaces={workspaces}
+              activeWorkspace={activeWorkspace}
+              onSelectWorkspace={onSelectWorkspace}
+              onCreateWorkspace={onCreateWorkspace}
+              onRenameWorkspace={onRenameWorkspace}
+              onDeleteWorkspace={onDeleteWorkspace}
+              onClose={() => setAccountMenuOpen(false)}
+            />
+          </div>
         )}
+      </div>
 
       {menu && (
         <CollectionMenu
@@ -1336,6 +1304,45 @@ export default function Sidebar({
       )}
     </aside>
   );
+
+  if (isCollapsedDesktop) {
+    return (
+      <>
+        {/* Invisible left screen-edge hotzone so hovering near left expands sidebar like Notion */}
+        <div
+          aria-hidden="true"
+          onMouseEnter={openHoverPreview}
+          onMouseLeave={closeHoverPreviewDelayed}
+          className="fixed left-0 top-0 z-[94] hidden h-dvh w-2.5 md:block"
+        />
+
+        {/* Notion-style top-left collapsed toggle trigger */}
+        <div
+          onMouseEnter={openHoverPreview}
+          onMouseLeave={closeHoverPreviewDelayed}
+          className="fixed left-2.5 top-2 z-[96] hidden md:block"
+        >
+          <button
+            type="button"
+            data-testid="sidebar-collapsed-trigger"
+            onClick={() => {
+              setCollapsed(false);
+              setHoverPreviewOpen(false);
+            }}
+            title="Lock sidebar open (Ctrl+\)"
+            aria-label="Lock sidebar open"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+          >
+            {hoverPreviewOpen ? <ChevronsRight size={17} /> : <Menu size={17} />}
+          </button>
+        </div>
+
+        {hoverPreviewOpen && sidebarContent(true)}
+      </>
+    );
+  }
+
+  return sidebarContent(false);
 }
 
 /* ------------------------------ Collection menu ------------------------------ */

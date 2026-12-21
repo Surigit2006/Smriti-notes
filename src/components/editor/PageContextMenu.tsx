@@ -18,7 +18,6 @@ import {
   Heading3,
   Italic,
   Merge,
-  PenTool,
   Redo2,
   Scissors,
   Split,
@@ -30,6 +29,7 @@ import {
 } from "lucide-react";
 
 import type { NoteKind } from "@/database/dexie";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 import { BLOCK_INSERT_OPTIONS } from "./blockInsertOptions";
 import { canSplitPlainCell, splitPlainCell } from "./TableSplit";
 
@@ -590,8 +590,8 @@ export default function PageContextMenu({
               }}
               className={rowBtn}
             >
-              <PenTool className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>Add sketchbook subpage</span>
+              <SketchPageIcon size={14} className="text-[var(--accent)]" />
+              <span>Add sketch page</span>
             </button>
           </>
         )}

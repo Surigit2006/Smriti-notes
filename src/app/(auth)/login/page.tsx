@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ redirect?: string }>;
+  searchParams: Promise<{ redirect?: string; error?: string; error_description?: string }>;
 }) {
   const params = await searchParams;
   const enabledOAuth = getEnabledOAuthProviders();
@@ -15,6 +15,7 @@ export default async function LoginPage({
       mode="login"
       enabledOAuth={enabledOAuth}
       redirectTo={params?.redirect}
+      initialError={params?.error_description || params?.error}
     />
   );
 }

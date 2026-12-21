@@ -2,46 +2,9 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ImagePlus, Shuffle, Smile, Trash2, Upload, X } from "lucide-react";
-
-const EMOJI_BANK: Array<{ emoji: string; keywords: string }> = [
-  { emoji: "📝", keywords: "note write memo page" },
-  { emoji: "📌", keywords: "pin important note" },
-  { emoji: "📚", keywords: "books study library read" },
-  { emoji: "💡", keywords: "idea light bulb insight" },
-  { emoji: "🚀", keywords: "launch rocket startup project" },
-  { emoji: "🎯", keywords: "goal target focus aim" },
-  { emoji: "✅", keywords: "check done task checklist" },
-  { emoji: "🔥", keywords: "fire hot urgent trend" },
-  { emoji: "⚡", keywords: "fast zap spark energy" },
-  { emoji: "🧠", keywords: "brain think learn mind" },
-  { emoji: "🛠️", keywords: "tools build engineering dev" },
-  { emoji: "💻", keywords: "code laptop dev tech" },
-  { emoji: "🎨", keywords: "art design palette sketch" },
-  { emoji: "📐", keywords: "architecture math geometry" },
-  { emoji: "🗂️", keywords: "folder index collection archive" },
-  { emoji: "📅", keywords: "calendar schedule plan date" },
-  { emoji: "✨", keywords: "sparkle magic clean new" },
-  { emoji: "🌟", keywords: "star favorite top" },
-  { emoji: "🧭", keywords: "compass roadmap explore" },
-  { emoji: "🔒", keywords: "lock security auth" },
-  { emoji: "🔑", keywords: "key access secret" },
-  { emoji: "🧪", keywords: "lab test experiment science" },
-  { emoji: "📊", keywords: "chart analytics data table" },
-  { emoji: "🌿", keywords: "leaf nature calm habit" },
-  { emoji: "🌊", keywords: "wave ocean flow" },
-  { emoji: "☀️", keywords: "sun morning day" },
-  { emoji: "🌙", keywords: "moon night sleep" },
-  { emoji: "🎵", keywords: "music audio focus" },
-  { emoji: "💬", keywords: "chat meeting discussion" },
-  { emoji: "🏆", keywords: "trophy win milestone" },
-  { emoji: "❤️", keywords: "heart love health" },
-  { emoji: "🏃", keywords: "run workout routine" },
-  { emoji: "☕", keywords: "coffee break morning" },
-  { emoji: "📷", keywords: "camera photo media" },
-  { emoji: "🎬", keywords: "video film movie" },
-  { emoji: "🔗", keywords: "link connect url" },
-];
+import { ImagePlus, Smile, Upload, X } from "lucide-react";
+import { saveLocalAsset, useLocalAssetUrl } from "@/database/assets";
+import { UnifiedEmojiPicker } from "@/components/emoji/UnifiedEmojiPicker";
 
 export const COVER_PRESETS: Array<{
   id: string;
@@ -111,8 +74,15 @@ export const COVER_PRESETS: Array<{
   },
 ];
 
+function parseAssetCoverId(cover?: string | null): string | null {
+  if (!cover || !cover.startsWith("asset:")) return null;
+  const id = cover.slice("asset:".length).trim();
+  return id || null;
+}
+
 function isImageCover(cover: string): boolean {
   return (
+    cover.startsWith("asset:") ||
     cover.startsWith("data:image/") ||
     cover.startsWith("https://") ||
     cover.startsWith("http://") ||
@@ -133,7 +103,6 @@ function EmojiPickerPopover({
   onSelect,
   onClose,
 }: EmojiPickerPopoverProps) {
-  const [query, setQuery] = useState("");
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -143,7 +112,7 @@ function EmojiPickerPopover({
     const popRect = el.getBoundingClientRect();
     const left = Math.max(
       12,
-      Math.min(rect.left, window.innerWidth - 296 - 12),
+      Math.min(rect.left, window.innerWidth - 312 - 12),
     );
     const top = Math.max(
       12,
@@ -175,13 +144,6 @@ function EmojiPickerPopover({
     };
   }, [anchorEl, onClose]);
 
-  const q = query.trim().toLowerCase();
-  const visible = q
-    ? EMOJI_BANK.filter(
-        (e) => e.keywords.includes(q) || e.emoji.includes(q),
-      )
-    : EMOJI_BANK;
-
   if (typeof document === "undefined") return null;
 
   return createPortal(
@@ -194,74 +156,33 @@ function EmojiPickerPopover({
         position: "fixed",
         left: 48,
         top: 140,
-        width: 296,
+        width: 312,
         zIndex: 10040,
       }}
       className="ds-popover ds-popover-enter p-2.5 text-[var(--foreground)]"
     >
-      <div className="mb-2 flex items-center gap-1.5">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Filter emoji..."
-          aria-label="Filter emoji"
-          autoFocus
-          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)]"
-        />
-        <button
-          type="button"
-          title="Random emoji"
-          aria-label="Random emoji"
-          onClick={() => {
-            const pick =
-              EMOJI_BANK[Math.floor(Math.random() * EMOJI_BANK.length)];
-            onSelect(pick.emoji);
-            onClose();
-          }}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-        >
-          <Shuffle className="h-3.5 w-3.5" />
-        </button>
-        {currentEmoji && (
-          <button
-            type="button"
-            title="Remove icon"
-            aria-label="Remove icon"
-            onClick={() => {
-              onSelect(null);
-              onClose();
-            }}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-
-      <div className="grid max-h-[210px] grid-cols-7 gap-1 overflow-y-auto">
-        {visible.map((item) => (
-          <button
-            key={item.emoji}
-            type="button"
-            onClick={() => {
-              onSelect(item.emoji);
-              onClose();
-            }}
-            className={`flex h-9 w-9 items-center justify-center rounded-lg text-lg transition-transform hover:scale-110 hover:bg-[var(--hover)] ${
-              currentEmoji === item.emoji ? "bg-[var(--active)]" : ""
-            }`}
-          >
-            {item.emoji}
-          </button>
-        ))}
-      </div>
+      <UnifiedEmojiPicker
+        showRandom
+        onSelect={(emoji) => {
+          onSelect(emoji);
+          onClose();
+        }}
+        onRemove={
+          currentEmoji
+            ? () => {
+                onSelect(null);
+                onClose();
+              }
+            : undefined
+        }
+      />
     </div>,
     document.body,
   );
 }
 
 interface CoverPickerPopoverProps {
+  noteId?: string;
   anchorEl: HTMLElement;
   currentCover: string | null;
   onSelect: (cover: string | null) => void;
@@ -269,12 +190,17 @@ interface CoverPickerPopoverProps {
 }
 
 function CoverPickerPopover({
+  noteId,
   anchorEl,
   currentCover,
   onSelect,
   onClose,
 }: CoverPickerPopoverProps) {
   const [urlInput, setUrlInput] = useState("");
+  const [customSolid, setCustomSolid] = useState("#1e3a8a");
+  const [gradStart, setGradStart] = useState("#0f172a");
+  const [gradEnd, setGradEnd] = useState("#38bdf8");
+  const [uploading, setUploading] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -396,7 +322,67 @@ function CoverPickerPopover({
         </div>
       </div>
 
-      <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+      <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
+        <div className="text-[11px] font-medium text-[var(--muted)]">
+          Custom cover
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1">
+            <label
+              htmlFor="custom-cover-solid"
+              className="text-[11px] text-[var(--muted)]"
+            >
+              Solid
+            </label>
+            <div className="flex items-center gap-1">
+              <input
+                id="custom-cover-solid"
+                type="color"
+                aria-label="Custom solid cover color"
+                value={customSolid}
+                onChange={(e) => setCustomSolid(e.target.value)}
+                className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+              />
+              <button
+                type="button"
+                onClick={() => onSelect(customSolid)}
+                className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--hover)] text-[var(--foreground)] hover:opacity-85"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1">
+            <div className="flex items-center gap-1">
+              <input
+                type="color"
+                aria-label="Custom gradient start color"
+                value={gradStart}
+                onChange={(e) => setGradStart(e.target.value)}
+                className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
+              />
+              <input
+                type="color"
+                aria-label="Custom gradient end color"
+                value={gradEnd}
+                onChange={(e) => setGradEnd(e.target.value)}
+                className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onSelect(`linear-gradient(135deg, ${gradStart} 0%, ${gradEnd} 100%)`)
+              }
+              className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-[var(--hover)] text-[var(--foreground)] hover:opacity-85"
+            >
+              Gradient
+            </button>
+          </div>
+        </div>
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -412,7 +398,7 @@ function CoverPickerPopover({
             type="url"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="Paste image URL..."
+            placeholder="Paste custom image URL..."
             className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)]"
           />
           <button
@@ -427,10 +413,30 @@ function CoverPickerPopover({
           ref={fileRef}
           type="file"
           accept="image/*"
+          data-testid="custom-cover-file-input"
           className="hidden"
-          onChange={(e) => {
+          onChange={async (e) => {
             const file = e.target.files?.[0];
+            e.target.value = "";
             if (!file) return;
+            setUploading(true);
+            try {
+              if (noteId) {
+                const asset = await saveLocalAsset(
+                  noteId,
+                  file,
+                  file.type || "image/png",
+                  file.name || "cover",
+                );
+                onSelect(`asset:${asset.id}`);
+                onClose();
+                return;
+              }
+            } catch {
+              // Fallback to local data URL when persistent noteId is unavailable
+            } finally {
+              setUploading(false);
+            }
             const reader = new FileReader();
             reader.onload = () => {
               if (typeof reader.result === "string") {
@@ -439,16 +445,16 @@ function CoverPickerPopover({
               }
             };
             reader.readAsDataURL(file);
-            e.target.value = "";
           }}
         />
         <button
           type="button"
+          disabled={uploading}
           onClick={() => fileRef.current?.click()}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--hover)]"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--hover)] disabled:opacity-50"
         >
           <Upload className="h-3.5 w-3.5" />
-          Upload image
+          {uploading ? "Uploading cover..." : "Upload custom cover image"}
         </button>
       </div>
     </div>,
@@ -457,30 +463,35 @@ function CoverPickerPopover({
 }
 
 export function PageCoverBanner({
+  noteId,
   cover,
   readOnly = false,
   onChangeCover,
 }: {
+  noteId?: string;
   cover?: string | null;
   readOnly?: boolean;
   onChangeCover: (next: string | null) => void;
 }) {
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null);
+  const assetId = parseAssetCoverId(cover);
+  const { url: resolvedAssetUrl } = useLocalAssetUrl(assetId);
 
   if (!cover) return null;
 
   const isImg = isImageCover(cover);
+  const imgSrc = assetId ? resolvedAssetUrl : cover;
 
   return (
     <div
       data-testid="page-cover-banner"
       className="group/cover relative h-36 w-full shrink-0 overflow-hidden border-b border-[var(--border-subtle)] sm:h-44"
-      style={isImg ? undefined : { background: cover }}
+      style={isImg ? { background: "var(--surface-subtle)" } : { background: cover }}
     >
-      {isImg && (
+      {isImg && imgSrc && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={cover}
+          src={imgSrc}
           alt="Page cover"
           className="h-full w-full object-cover"
         />
@@ -513,6 +524,7 @@ export function PageCoverBanner({
 
       {pickerAnchor && (
         <CoverPickerPopover
+          noteId={noteId}
           anchorEl={pickerAnchor}
           currentCover={cover}
           onSelect={onChangeCover}
@@ -524,12 +536,14 @@ export function PageCoverBanner({
 }
 
 export function PageIconAndControls({
+  noteId,
   icon,
   cover,
   readOnly = false,
   onChangeIcon,
   onChangeCover,
 }: {
+  noteId?: string;
   icon?: string | null;
   cover?: string | null;
   readOnly?: boolean;
@@ -537,6 +551,7 @@ export function PageIconAndControls({
   onChangeCover: (next: string | null) => void;
 }) {
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
+  const [coverAnchor, setCoverAnchor] = useState<HTMLElement | null>(null);
 
   return (
     <div className="group/page-header relative mb-2">
@@ -584,7 +599,9 @@ export function PageIconAndControls({
             <button
               type="button"
               data-testid="add-cover-btn"
-              onClick={() => onChangeCover(COVER_PRESETS[0].value)}
+              onClick={(e) =>
+                setCoverAnchor((prev) => (prev ? null : e.currentTarget))
+              }
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             >
               <ImagePlus className="h-3.5 w-3.5" />
@@ -600,6 +617,16 @@ export function PageIconAndControls({
           currentEmoji={icon ?? null}
           onSelect={onChangeIcon}
           onClose={() => setEmojiAnchor(null)}
+        />
+      )}
+
+      {coverAnchor && (
+        <CoverPickerPopover
+          noteId={noteId}
+          anchorEl={coverAnchor}
+          currentCover={cover ?? null}
+          onSelect={onChangeCover}
+          onClose={() => setCoverAnchor(null)}
         />
       )}
     </div>

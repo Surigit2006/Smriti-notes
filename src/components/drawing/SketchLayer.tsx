@@ -54,6 +54,10 @@ function getFontCss(font?: WorkbenchFontFamily): string {
   switch (font) {
     case "sans":
       return "var(--font-geist-sans), system-ui, sans-serif";
+    case "serif":
+      return "Georgia, 'Times New Roman', serif";
+    case "script":
+      return "'Snell Roundhand', 'Brush Script MT', 'Segoe Script', cursive";
     case "mono":
       return "var(--code-font)";
     case "virgil":
@@ -112,7 +116,9 @@ function SketchElement({
           ? ("solid" as const)
           : stroke.fillStyle === "hachure"
             ? ("hachure" as const)
-            : undefined,
+            : stroke.fillStyle === "cross-hatch"
+              ? ("cross-hatch" as const)
+              : undefined,
       strokeLineDash: getStrokeDashArray(stroke.strokeStyle, stroke.width),
     };
 
@@ -167,6 +173,27 @@ function SketchElement({
       return gen.toPaths(drawable);
     }
 
+    if (stroke.tool === "triangle") {
+      const x1 = stroke.x ?? 0;
+      const y1 = stroke.y ?? 0;
+      const x2 = stroke.endX ?? x1;
+      const y2 = stroke.endY ?? y1;
+      const minX = Math.min(x1, x2);
+      const minY = Math.min(y1, y2);
+      const maxX = Math.max(x1, x2);
+      const maxY = Math.max(y1, y2);
+      const cx = (minX + maxX) / 2;
+      const drawable = gen.polygon(
+        [
+          [cx, minY],
+          [maxX, maxY],
+          [minX, maxY],
+        ],
+        options,
+      );
+      return gen.toPaths(drawable);
+    }
+
     if (stroke.tool === "line" || stroke.tool === "arrow") {
       const x1 = stroke.x ?? 0;
       const y1 = stroke.y ?? 0;
@@ -203,8 +230,14 @@ function SketchElement({
     return null;
   }, [stroke]);
 
+  const isInkFreehand =
+    stroke.tool === "pen" ||
+    stroke.tool === "fountain" ||
+    stroke.tool === "pencil" ||
+    stroke.tool === "brush";
+
   const freehandPath = useMemo(() => {
-    if (stroke.tool !== "pen") return null;
+    if (!isInkFreehand) return null;
     const hasPressures =
       Array.isArray(stroke.pressures) &&
       stroke.pressures.length === stroke.points.length &&
@@ -212,15 +245,54 @@ function SketchElement({
     const pts = stroke.points.map((p, idx) =>
       hasPressures ? [p.x, p.y, stroke.pressures![idx]] : [p.x, p.y],
     );
+    const size =
+      stroke.tool === "brush"
+        ? Math.max(5, stroke.width * 2.8)
+        : stroke.tool === "pencil"
+          ? Math.max(1.8, stroke.width * 1.45)
+          : stroke.tool === "fountain"
+            ? Math.max(2.4, stroke.width * 2.0)
+            : Math.max(2, stroke.width * 1.8);
+    const thinning =
+      stroke.tool === "fountain"
+        ? 0.72
+        : stroke.tool === "brush"
+          ? 0.55
+          : stroke.tool === "pencil"
+            ? 0.28
+            : 0.45;
+    const smoothing =
+      stroke.tool === "pencil"
+        ? 0.35
+        : stroke.tool === "fountain"
+          ? 0.65
+          : 0.55;
+    const streamline =
+      stroke.tool === "fountain" ? 0.62 : stroke.tool === "pencil" ? 0.38 : 0.5;
     const outline = getStroke(pts, {
-      size: Math.max(2, stroke.width * 1.8),
-      thinning: 0.45,
-      smoothing: 0.55,
-      streamline: 0.5,
+      size,
+      thinning,
+      smoothing,
+      streamline,
       simulatePressure: !hasPressures,
     });
     return getSvgPathFromStroke(outline);
-  }, [stroke]);
+  }, [isInkFreehand, stroke]);
+
+  const strokeOpacity =
+    typeof stroke.opacity === "number"
+      ? Math.max(0.08, Math.min(1, stroke.opacity))
+      : stroke.tool === "highlighter"
+        ? 0.36
+        : stroke.tool === "brush"
+          ? 0.72
+          : stroke.tool === "pencil"
+            ? stroke.pencilTexture === "velvet"
+              ? 0.76
+              : stroke.pencilTexture === "sketch-core"
+                ? 0.84
+                : 0.9
+            : 1;
 
   const interactiveClass = isEraser
     ? "pointer-events-auto cursor-pointer hover:opacity-30"
@@ -236,6 +308,7 @@ function SketchElement({
     (stroke.tool === "rect" ||
       stroke.tool === "diamond" ||
       stroke.tool === "ellipse" ||
+      stroke.tool === "triangle" ||
       stroke.tool === "line" ||
       stroke.tool === "arrow");
 
@@ -290,6 +363,7 @@ function SketchElement({
       {(stroke.tool === "rect" ||
         stroke.tool === "diamond" ||
         stroke.tool === "ellipse" ||
+        stroke.tool === "triangle" ||
         stroke.tool === "text") && (
         <rect
           x={bounds.x - 4}
@@ -313,7 +387,7 @@ function SketchElement({
         />
       )}
 
-      {(stroke.tool === "pen" || stroke.tool === "highlighter") && (
+      {(isInkFreehand || stroke.tool === "highlighter") && (
         <path
           d={pointsToSvgPath(stroke.points)}
           fill="none"
@@ -330,14 +404,52 @@ function SketchElement({
           fill="none"
           stroke={stroke.color}
           strokeWidth={stroke.width}
-          strokeLinecap="round"
+          strokeLinecap="butt"
           strokeLinejoin="round"
-          strokeOpacity={0.35}
+          strokeOpacity={strokeOpacity}
+          style={{ mixBlendMode: "multiply" }}
         />
       )}
 
-      {stroke.tool === "pen" && freehandPath && (
-        <path d={freehandPath} fill={stroke.color} stroke="none" />
+      {isInkFreehand && freehandPath && (
+        <>
+          <path
+            d={freehandPath}
+            fill={stroke.color}
+            stroke="none"
+            fillOpacity={strokeOpacity}
+          />
+          {stroke.tool === "pencil" &&
+            (stroke.pencilTexture === "sketch-core" ||
+              stroke.pencilTexture === "velvet") && (
+              <path
+                d={pointsToSvgPath(stroke.points)}
+                fill="none"
+                stroke={stroke.color}
+                strokeWidth={Math.max(
+                  1,
+                  stroke.width * (stroke.pencilTexture === "velvet" ? 1.55 : 1.05),
+                )}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={
+                  stroke.pencilTexture === "velvet" ? "1.5 3.5" : "2.5 2.5"
+                }
+                strokeOpacity={strokeOpacity * 0.48}
+              />
+            )}
+          {stroke.tool === "brush" && (
+            <path
+              d={pointsToSvgPath(stroke.points)}
+              fill="none"
+              stroke={stroke.color}
+              strokeWidth={Math.max(6, stroke.width * 2.1)}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeOpacity={strokeOpacity * 0.25}
+            />
+          )}
+        </>
       )}
 
       {roughPaths &&
@@ -350,7 +462,12 @@ function SketchElement({
             strokeWidth={p.strokeWidth}
             strokeLinecap="round"
             strokeLinejoin="round"
-            fillOpacity={stroke.fillStyle === "solid" ? 0.22 : 1}
+            strokeOpacity={strokeOpacity}
+            fillOpacity={
+              stroke.fillStyle === "solid"
+                ? 0.22 * strokeOpacity
+                : strokeOpacity
+            }
           />
         ))}
 

@@ -108,6 +108,20 @@ export function applySketchbookDataToYDoc(
     ) {
       yMeta.set("canvasTemplate", data.canvasTemplate);
     }
+    if (
+      data.paperTint !== undefined &&
+      yMeta.get("paperTint") !== data.paperTint
+    ) {
+      yMeta.set("paperTint", data.paperTint);
+    }
+    if (data.excalidrawScene !== undefined) {
+      const serialized = data.excalidrawScene
+        ? JSON.stringify(data.excalidrawScene)
+        : null;
+      if (yMeta.get("excalidrawScene") !== serialized) {
+        yMeta.set("excalidrawScene", serialized);
+      }
+    }
   }, origin);
 }
 
@@ -143,6 +157,32 @@ export function extractSketchbookDataFromYDoc(
       ? rawTemplate
       : base.canvasTemplate;
 
+  const rawPaperTint = yMeta.get("paperTint");
+  const paperTint: SketchbookData["paperTint"] =
+    rawPaperTint === "default" ||
+    rawPaperTint === "ivory" ||
+    rawPaperTint === "blueprint" ||
+    rawPaperTint === "obsidian"
+      ? rawPaperTint
+      : undefined;
+
+  const rawExcalidrawScene = yMeta.get("excalidrawScene");
+  let excalidrawScene: SketchbookData["excalidrawScene"] = undefined;
+  if (typeof rawExcalidrawScene === "string" && rawExcalidrawScene.trim()) {
+    try {
+      excalidrawScene = JSON.parse(
+        rawExcalidrawScene,
+      ) as SketchbookData["excalidrawScene"];
+    } catch {
+      excalidrawScene = undefined;
+    }
+  } else if (
+    rawExcalidrawScene &&
+    typeof rawExcalidrawScene === "object"
+  ) {
+    excalidrawScene = rawExcalidrawScene as SketchbookData["excalidrawScene"];
+  }
+
   const strokes = Array.from(yStrokes.values()).sort((a, b) => {
     const za = typeof a.zOrder === "number" ? a.zOrder : 0;
     const zb = typeof b.zOrder === "number" ? b.zOrder : 0;
@@ -163,6 +203,8 @@ export function extractSketchbookDataFromYDoc(
     mode,
     layoutMode,
     ...(canvasTemplate ? { canvasTemplate } : {}),
+    ...(paperTint ? { paperTint } : {}),
+    ...(excalidrawScene ? { excalidrawScene } : {}),
     sheets: [],
     strokes,
     cards,
@@ -212,4 +254,73 @@ export function readDocMetaFromYDoc(ydoc: Y.Doc): CrdtDocMetaPatch {
       ? { canvasTemplate }
       : {}),
   };
+}
+
+/**
+ * Applies a Yjs update only if it contains operations not yet present in `ydoc`.
+ * Prevents redundant server CRDT echoes from firing `"remote"` transactions.
+ */
+export function applyUpdateIfHasNewChanges(
+  ydoc: Y.Doc,
+  updateBytes: Uint8Array,
+  origin = "remote",
+): boolean {
+  if (updateBytes.byteLength === 0) return false;
+  const localSV = Y.encodeStateVector(ydoc);
+  const delta = Y.diffUpdate(updateBytes, localSV);
+  if (delta.byteLength <= 2) {
+    return false;
+  }
+  Y.applyUpdate(ydoc, delta, origin);
+  return true;
+}
+
+/**
+ * Returns the set of changed keys for `ymap` inside a Yjs transaction, or `null` if untouched.
+ */
+export function getYjsChangedKeys<T>(
+  tx: unknown,
+  ymap: Y.Map<T>,
+): Set<string | null> | null {
+  const changed = (tx as { changed?: Map<unknown, Set<string | null>> })?.changed;
+  const keys = changed?.get(ymap);
+  return keys && keys.size > 0 ? keys : null;
+}
+
+/**
+ * Merges incoming remote cards with uncommitted local card edits so active typing
+ * inside a sticky note or card cannot be overwritten by a lagging snapshot.
+ */
+export function mergeCardsPreservingDirty(
+  remoteCards: WorkbenchCard[],
+  localCards: WorkbenchCard[],
+  dirtyCardIds: ReadonlySet<string>,
+  deletedCardIds?: ReadonlySet<string>,
+): WorkbenchCard[] {
+  const localById = new Map(localCards.map((c) => [c.id, c]));
+  const seen = new Set<string>();
+  const merged: WorkbenchCard[] = [];
+
+  for (const remote of remoteCards) {
+    if (deletedCardIds?.has(remote.id)) continue;
+    seen.add(remote.id);
+    if (dirtyCardIds.has(remote.id)) {
+      const localCard = localById.get(remote.id);
+      if (localCard) {
+        merged.push(localCard);
+        continue;
+      }
+    }
+    merged.push(remote);
+  }
+
+  for (const id of dirtyCardIds) {
+    if (seen.has(id) || deletedCardIds?.has(id)) continue;
+    const localCard = localById.get(id);
+    if (localCard) {
+      merged.push(localCard);
+    }
+  }
+
+  return merged;
 }

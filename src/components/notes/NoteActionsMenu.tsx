@@ -13,7 +13,6 @@ import {
   ChevronRight,
   FilePlus2,
   Folder,
-  PenTool,
   Pin,
   RotateCcw,
   Trash2,
@@ -21,6 +20,7 @@ import {
 
 import type { LocalFolder, LocalNote } from "@/database/dexie";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { SketchPageIcon } from "@/components/icons/SketchPageIcon";
 
 interface NoteActionsMenuProps {
   note: LocalNote;
@@ -221,8 +221,8 @@ export default function NoteActionsMenu({
           onClick={() => run(() => onCreateSketchbookSubpage(note))}
           className={itemClass}
         >
-          <PenTool size={16} className={iconClass} />
-          <span>Add sketchbook subpage</span>
+          <SketchPageIcon size={16} className={iconClass} />
+          <span>Add sketch page</span>
         </button>
       )}
 

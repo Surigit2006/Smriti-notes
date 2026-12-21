@@ -221,7 +221,7 @@ export function WorkbenchContextMenu({
         >
           <span className="flex items-center gap-2.5">
             <StickyNote className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-            <span>Add Sticky Note</span>
+            <span>Add Quick Note</span>
           </span>
         </button>
 
