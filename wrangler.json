@@ -1,0 +1,23 @@
+{
+  "name": "smriti-notes",
+  "main": "vinext/server/fetch-handler",
+  "compatibility_date": "2026-10-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/*", "!/_next/static/*", "!/*/_next/static/*"]
+  },
+  "routes": [
+    {
+      "pattern": "app.smritinotes.site",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "BETTER_AUTH_URL": "https://app.smritinotes.site",
+    "GOOGLE_CLIENT_ID": "867679395607-sudjtem8pqg79dqe6c1tmgn4b9jad0v0.apps.googleusercontent.com",
+    "NEXT_PUBLIC_APP_URL": "https://app.smritinotes.site"
+  }
+}

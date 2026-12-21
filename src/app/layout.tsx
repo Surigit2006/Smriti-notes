@@ -41,9 +41,6 @@ export const metadata: Metadata = {
   formatDetection: {
     telephone: false,
   },
-  icons: {
-    apple: "/smriti-exp.png",
-  },
 };
 
 export const viewport: Viewport = {

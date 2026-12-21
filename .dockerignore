@@ -1,10 +1,15 @@
 node_modules
 .next
+.vinext
 .git
 .env
 .env.*
 !.env.example
+src/generated
 *.log
 coverage
 .turbo
+tsconfig.tsbuildinfo
+playwright-report
+test-results
 .DS_Store

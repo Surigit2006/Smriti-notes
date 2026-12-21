@@ -1,6 +1,7 @@
 "use client";
 
 import type React from "react";
+import Image from "next/image";
 import {
   useEffect,
   useLayoutEffect,
@@ -810,9 +811,17 @@ export default function Sidebar({
             (onShowHome ?? showAllNotes)();
             if (floatingPreview) setHoverPreviewOpen(false);
           }}
-          className="min-w-0 truncate rounded-md px-1 py-0.5 text-left text-[15px] font-semibold tracking-tight hover:bg-[var(--hover)]"
+          className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-[15px] font-semibold tracking-tight hover:bg-[var(--hover)]"
         >
-          Smriti Notes
+          <Image
+            src="/icons/smriti-icon-192.png"
+            alt=""
+            width={20}
+            height={20}
+            unoptimized
+            className="h-5 w-5 shrink-0 rounded-[5px] shadow-2xs"
+          />
+          <span className="truncate">Smriti Notes</span>
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
