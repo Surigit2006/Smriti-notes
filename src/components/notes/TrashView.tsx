@@ -2,18 +2,21 @@
 
 import { AlertTriangle, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { LocalNote } from "@/database/dexie";
+import { useIsMounted } from "@/hooks/useIsMounted";
+import { stripHtml } from "@/lib/libraryHelpers";
+import { getSketchbookSummary, isSketchbookNote } from "@/lib/sketchbookHelpers";
 
 interface TrashViewProps {
+  open: boolean;
+  asPage?: boolean;
+  onClose: () => void;
   notes: LocalNote[];
   onRestore: (note: LocalNote) => void;
   onDeletePermanently: (note: LocalNote) => void | Promise<void>;
   onEmptyTrash: () => void | Promise<void>;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLDivElement>,
-    note: LocalNote,
-  ) => void;
 }
 
 type DeleteDialog =
@@ -22,10 +25,10 @@ type DeleteDialog =
   | null;
 
 function getPreview(note: LocalNote, length = 120) {
-  return (
-    (note.content ?? "").trim().replace(/\s+/g, " ").slice(0, length) ||
-    "Empty note"
-  );
+  if (isSketchbookNote(note)) {
+    return getSketchbookSummary(note);
+  }
+  return stripHtml(note.content).slice(0, length) || "Empty note";
 }
 
 function noteCount(count: number) {
@@ -33,12 +36,15 @@ function noteCount(count: number) {
 }
 
 export default function TrashView({
+  open,
+  asPage = false,
+  onClose,
   notes,
   onRestore,
   onDeletePermanently,
   onEmptyTrash,
-  onContextMenu,
 }: TrashViewProps) {
+  const mounted = useIsMounted();
   const [search, setSearch] = useState("");
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialog>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -59,17 +65,21 @@ export default function TrashView({
     });
   }, [notes, search]);
 
-  // Escape to close + keep Tab focus inside the dialog
+  // Escape to close + keep Tab focus inside confirmation or outer Trash dialog
   useEffect(() => {
-    if (!deleteDialog) return;
+    if (!open) return;
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !isDeleting) {
-        setDeleteDialog(null);
+      if (event.key === "Escape") {
+        if (deleteDialog) {
+          if (!isDeleting) setDeleteDialog(null);
+        } else {
+          onClose();
+        }
         return;
       }
 
-      if (event.key === "Tab" && panelRef.current) {
+      if (deleteDialog && event.key === "Tab" && panelRef.current) {
         const focusable = panelRef.current.querySelectorAll<HTMLElement>(
           "button:not(:disabled)",
         );
@@ -90,9 +100,8 @@ export default function TrashView({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [deleteDialog, isDeleting]);
+  }, [open, deleteDialog, isDeleting, onClose]);
 
-  // Focus the safe option (Cancel) when the dialog opens
   useEffect(() => {
     if (deleteDialog) cancelRef.current?.focus();
   }, [deleteDialog]);
@@ -117,6 +126,8 @@ export default function TrashView({
     }
   }
 
+  if (!mounted || !open) return null;
+
   const isEmptyingTrash = deleteDialog?.type === "all";
   const selectedNote =
     deleteDialog?.type === "single" ? deleteDialog.note : null;
@@ -124,122 +135,140 @@ export default function TrashView({
   const previewNotes = notes.slice(0, 3);
   const extraCount = notes.length - previewNotes.length;
 
-  return (
-    <section className="flex h-full min-h-0 flex-col bg-[var(--background)] text-[var(--foreground)]">
-      {/* Header */}
-      <header className="shrink-0 border-b border-[var(--border)] px-4 py-5 sm:px-8 sm:py-6">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Trash2 size={19} className="text-[var(--muted)]" />
-
-              <h2 className="text-xl font-semibold">Trash</h2>
-            </div>
-
-            <p className="mt-1 text-sm text-[var(--muted)]">
-              {notes.length === 0 ? (
-                "Deleted notes will show up here."
-              ) : (
-                <>
-                  <span className="font-medium tabular-nums text-[var(--foreground)]">
-                    {noteCount(notes.length)}
-                  </span>{" "}
-                  in Trash. Restore them or delete them for good.
-                </>
-              )}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={notes.length === 0}
-            onClick={() => setDeleteDialog({ type: "all" })}
-            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[var(--border)] px-3 py-2 text-sm font-medium text-red-500 transition hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Trash2 size={15} />
-            <span className="hidden sm:inline">Empty Trash</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Notes */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-6">
-        {filteredNotes.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="text-center">
-              <Trash2
-                size={36}
-                className="mx-auto text-[var(--muted)] opacity-50"
-              />
-
-              <p className="mt-3 text-sm font-medium">
-                {search ? "No matching notes" : "Trash is empty"}
-              </p>
-
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                {search
-                  ? "Try a different search."
-                  : "Notes moved to Trash will appear here."}
-              </p>
-            </div>
-          </div>
-        ) : (
-          <div className="mx-auto max-w-4xl space-y-2">
-            {filteredNotes.map((note) => (
-              <div
-                key={note.id}
-                onContextMenu={(event) => onContextMenu(event, note)}
-                className="group flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-3 transition hover:bg-[var(--hover)] hover:shadow-sm sm:gap-4 sm:px-4"
-              >
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate text-sm font-medium">
-                    {note.title || "Untitled Note"}
-                  </h3>
-
-                  <p className="mt-1 truncate text-xs text-[var(--muted)]">
-                    {getPreview(note)}
-                  </p>
-                </div>
-
-                <div className="hidden shrink-0 text-xs text-[var(--muted)] md:block">
-                  {note.trashedAt
-                    ? new Date(note.trashedAt).toLocaleDateString()
-                    : ""}
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                  <button
-                    type="button"
-                    title="Restore note"
-                    aria-label={`Restore ${note.title || "Untitled Note"}`}
-                    onClick={() => onRestore(note)}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--active)] hover:text-[var(--foreground)]"
-                  >
-                    <RotateCcw size={16} />
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Delete permanently"
-                    aria-label={`Delete permanently ${note.title || "Untitled Note"}`}
-                    onClick={() => setDeleteDialog({ type: "single", note })}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-red-500/10 hover:text-red-500"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
+  const content = (
+    <>
+      <section
+        className={
+          asPage
+            ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface)] text-[var(--foreground)]"
+            : "ds-modal flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] shadow-2xl sm:max-h-[84vh] sm:rounded-3xl"
+        }
+      >
+        {/* Header */}
+        <header className="shrink-0 border-b border-[var(--border)] px-5 py-4 sm:px-6 sm:py-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <Trash2 size={18} className="text-[var(--muted)]" />
+                <h2 className="ds-display text-lg sm:text-xl">Trash</h2>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
 
-      {/* Search */}
-      <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--background)] px-4 py-4 sm:px-8">
-        <div className="mx-auto max-w-4xl">
+              <p className="mt-1 text-xs text-[var(--muted)] sm:text-sm">
+                {notes.length === 0 ? (
+                  "Deleted notes will show up here."
+                ) : (
+                  <>
+                    <span className="font-medium tabular-nums text-[var(--foreground)]">
+                      {noteCount(notes.length)}
+                    </span>{" "}
+                    in Trash. Restore them or delete them for good.
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={notes.length === 0}
+                onClick={() => setDeleteDialog({ type: "all" })}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:bg-[var(--danger-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)]/40 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Trash2 size={14} />
+                <span className="hidden sm:inline">Empty Trash</span>
+              </button>
+
+              {!asPage && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close trash"
+                  data-testid="trash-dialog-close-btn"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                >
+                  <X size={17} />
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Scrollable Trash Items */}
+        <div className="smriti-scroll min-h-[220px] flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
+          {filteredNotes.length === 0 ? (
+            <div className="flex min-h-[200px] items-center justify-center">
+              <div className="text-center">
+                <Trash2
+                  size={34}
+                  className="mx-auto text-[var(--muted)] opacity-50"
+                />
+
+                <p className="mt-3 text-sm font-medium">
+                  {search ? "No matching notes" : "Trash is empty"}
+                </p>
+
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  {search
+                    ? "Try a different keyword."
+                    : "Deleted pages stay here until permanently removed."}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="group flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 transition hover:bg-[var(--hover)] hover:shadow-xs sm:gap-4 sm:px-4"
+                >
+                  <div className="min-w-0 flex-1">
+                    <h3 className="truncate text-sm font-medium">
+                      {note.title || "Untitled Note"}
+                    </h3>
+
+                    <p className="mt-0.5 truncate text-xs text-[var(--muted)]">
+                      {getPreview(note)}
+                    </p>
+                  </div>
+
+                  <div className="hidden shrink-0 text-xs tabular-nums text-[var(--muted)] md:block">
+                    {note.trashedAt
+                      ? new Date(note.trashedAt).toLocaleDateString()
+                      : ""}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                    <button
+                      type="button"
+                      title="Restore note"
+                      aria-label={`Restore ${note.title || "Untitled Note"}`}
+                      onClick={() => onRestore(note)}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--active)] hover:text-[var(--foreground)]"
+                    >
+                      <RotateCcw size={15} />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="Delete permanently"
+                      aria-label={`Delete permanently ${note.title || "Untitled Note"}`}
+                      onClick={() => setDeleteDialog({ type: "single", note })}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Search Footer */}
+        <footer className="shrink-0 border-t border-[var(--border)] bg-[var(--surface-subtle)]/70 px-5 py-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-6">
           <div className="relative">
             <Search
-              size={17}
+              size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
             />
 
@@ -249,16 +278,16 @@ export default function TrashView({
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search trash..."
               aria-label="Search trash"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2.5 pl-10 pr-4 text-sm text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_25%,transparent)]"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--background)] py-2 pl-9 pr-4 text-xs text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent)_25%,transparent)] sm:text-sm"
             />
           </div>
-        </div>
-      </footer>
+        </footer>
+      </section>
 
       {/* Confirmation dialog (single note + empty trash) */}
       {deleteDialog && (
         <div
-          className="trash-scrim fixed inset-0 z-[100] flex items-end justify-center p-4 sm:items-center"
+          className="trash-scrim fixed inset-0 z-[10070] flex items-end justify-center bg-black/45 p-4 sm:items-center"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget && !isDeleting) {
               setDeleteDialog(null);
@@ -297,7 +326,7 @@ export default function TrashView({
             </button>
 
             <div className="flex flex-col items-center px-6 pb-6 pt-8 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-red-500/10 text-red-500 ring-8 ring-red-500/5">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--danger-soft)] text-[var(--danger)]">
                 <AlertTriangle size={26} />
               </div>
 
@@ -315,7 +344,7 @@ export default function TrashView({
                 {isEmptyingTrash
                   ? `${noteCount(notes.length)} will be permanently deleted.`
                   : "This note will be permanently deleted."}{" "}
-                You can't undo this.
+                You can&apos;t undo this.
               </p>
 
               {/* What will be deleted */}
@@ -373,7 +402,7 @@ export default function TrashView({
                     isDeleting || (isEmptyingTrash && notes.length === 0)
                   }
                   onClick={confirmDelete}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--danger)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:opacity-90 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)]/50 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isDeleting ? (
                     <>
@@ -395,6 +424,35 @@ export default function TrashView({
           </div>
         </div>
       )}
-    </section>
+    </>
+  );
+
+  if (asPage) {
+    return (
+      <div
+        data-testid="trash-page"
+        className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
+      >
+        {content}
+      </div>
+    );
+  }
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Trash"
+      data-testid="trash-dialog"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !deleteDialog) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[10050] flex items-end justify-center bg-black/55 p-0 backdrop-blur-xs sm:items-center sm:p-5"
+    >
+      {content}
+    </div>,
+    document.body,
   );
 }

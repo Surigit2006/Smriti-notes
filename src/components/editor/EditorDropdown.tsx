@@ -1,10 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsMounted } from "@/hooks/useIsMounted";
 
 interface EditorDropdownProps {
   label: string;
@@ -58,9 +65,9 @@ export function EditorDropdown({
   width = 200,
 }: EditorDropdownProps) {
   const isMobile = useIsMobile();
+  const mounted = useIsMounted();
 
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const [position, setPosition] = useState({
     top: 0,
     left: 0,
@@ -70,15 +77,11 @@ export function EditorDropdown({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
   function close() {
     setOpen(false);
   }
 
-  function updatePosition() {
+  const updatePosition = useCallback(() => {
     const triggerElement = triggerRef.current;
     if (!triggerElement) return;
 
@@ -119,12 +122,12 @@ export function EditorDropdown({
       left,
       maxHeight: availableHeight,
     });
-  }
+  }, [width]);
 
   useEffect(() => {
     if (!open) return;
 
-    updatePosition();
+    const frame = window.requestAnimationFrame(updatePosition);
 
     function handlePointerDown(event: PointerEvent) {
       const target = event.target;
@@ -154,12 +157,13 @@ export function EditorDropdown({
     window.addEventListener("scroll", updatePosition, true);
 
     return () => {
+      window.cancelAnimationFrame(frame);
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [open, width]);
+  }, [open, updatePosition]);
 
   return (
     <>

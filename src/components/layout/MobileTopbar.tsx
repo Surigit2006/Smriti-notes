@@ -17,7 +17,7 @@ export default function MobileTopBar({
   onNewNote,
 }: MobileTopBarProps) {
   return (
-    <header className="flex shrink-0 items-center gap-1 border-b border-[var(--border)] bg-[var(--surface)] px-2 pb-1.5 pt-[calc(env(safe-area-inset-top)+0.375rem)]">
+    <header className="smriti-app-topbar flex shrink-0 items-center gap-1 border-b border-[var(--border)] bg-[var(--surface)] px-2 pb-1.5 pt-[calc(env(safe-area-inset-top)+0.375rem)]">
       <button
         type="button"
         onClick={onOpenMenu}

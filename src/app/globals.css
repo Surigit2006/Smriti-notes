@@ -1,6 +1,43 @@
 @import "tailwindcss";
 @import "prosemirror-view/style/prosemirror.css";
 
+@theme inline {
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  --font-serif:
+    "Charter", "Iowan Old Style", "Palatino Linotype", Georgia, Cambria, serif;
+  --font-mono:
+    var(--font-jetbrains-mono), var(--font-geist-mono), ui-monospace,
+    SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@font-face {
+  font-family: "Virgil";
+  src: url("/fonts/Virgil-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.font-excalidraw-virgil {
+  font-family: "Virgil", "Comic Sans MS", cursive, sans-serif;
+}
+
+.font-excalidraw-sans {
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+}
+
+.font-excalidraw-mono {
+  font-family: var(--code-font);
+}
+
+.font-excalidraw-serif {
+  font-family: var(--font-serif);
+}
+
+.font-excalidraw-script {
+  font-family: "Brush Script MT", "Segoe Script", "Snell Roundhand", "Virgil", cursive;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ========================================
@@ -18,8 +55,472 @@
   
 
   --code-font:
-    var(--font-geist-mono), "JetBrains Mono", "Fira Code", ui-monospace,
-    SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    var(--font-jetbrains-mono), var(--font-geist-mono), "Fira Code",
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Swiss Studio Structural Layout Scale */
+  --sidebar-width: 268px;
+  --sidebar-rail-width: 60px;
+  --topbar-height: 44px;
+  --page-measure: 760px;
+  --dashboard-measure: 1024px;
+
+  /* Semantic Color Fallbacks */
+  --surface-elevated: color-mix(in srgb, var(--surface, #fff) 94%, var(--foreground, #292524));
+  --surface-subtle: color-mix(in srgb, var(--foreground, #292524) 4%, transparent);
+  --border-subtle: color-mix(in srgb, var(--border, #e5e5e5) 65%, transparent);
+  --border-strong: color-mix(in srgb, var(--foreground, #292524) 22%, var(--border, #e5e5e5));
+  --accent-soft: color-mix(in srgb, var(--accent, #4f46e5) 13%, transparent);
+  --scrim: rgba(15, 23, 42, 0.36);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --warning: #d97706;
+  --success: #059669;
+
+  /* Swiss Studio Radius & Elevation Tiers */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-popover:
+    0 12px 32px -8px rgba(0, 0, 0, 0.22),
+    0 2px 6px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground, #292524) 6%, transparent);
+  --shadow-modal:
+    0 24px 64px -12px rgba(0, 0, 0, 0.34),
+    0 4px 16px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground, #292524) 7%, transparent);
+
+  /* Swiss Studio Motion Curves */
+  --ease-studio: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+}
+
+@keyframes smriti-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes smriti-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes smriti-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ds-popover-enter {
+  animation: smriti-pop-in var(--duration-fast) var(--ease-studio);
+}
+
+.ds-modal-enter {
+  animation: smriti-modal-in var(--duration-normal) var(--ease-studio);
+}
+
+.ds-scrim-enter {
+  animation: smriti-fade-in var(--duration-fast) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-popover-enter,
+  .ds-modal-enter,
+  .ds-scrim-enter {
+    animation: none;
+  }
+}
+
+/* ========================================
+   Swiss Studio Surface Primitives
+   ======================================== */
+
+.ds-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  box-shadow: var(--smriti-shadow, var(--shadow-card));
+}
+
+.ds-card:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.ds-popover {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  color: var(--foreground);
+  box-shadow: var(--smriti-shadow, var(--shadow-popover));
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  backdrop-filter: blur(20px) saturate(1.35);
+}
+
+.ds-modal {
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--smriti-shadow, var(--shadow-modal));
+}
+
+/* ========================================
+   App Appearance Styles (all preserve 100% of tools)
+   Dramatically transforms sidebars, bars, context menus, cards, sheets & docks.
+   ======================================== */
+
+/* 1. Notion (Default): Crisp flat surfaces, quiet 1px hairlines, compact radii */
+:root[data-app-style="notion"] {
+  --sidebar-width: 256px;
+  --topbar-height: 44px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --shadow-card: none;
+}
+
+/* 2. Craft Islands (Craft + Things3 Fusion): Floating detached sidebar, pill topbar,
+   warm framed editorial paper sheet & cushion menus */
+:root[data-app-style="studio"] {
+  --sidebar-width: 272px;
+  --topbar-height: 48px;
+  --radius-sm: 11px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 26px;
+  --shadow-card:
+    0 8px 24px -8px rgba(0, 0, 0, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.05);
+  --shadow-popover:
+    0 22px 48px -12px rgba(0, 0, 0, 0.28),
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, var(--border)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+@media (min-width: 768px) {
+  :root[data-app-style="studio"] aside[data-testid="sidebar-panel"] {
+    margin: 10px 0 10px 10px;
+    height: calc(100dvh - 20px);
+    border-radius: 22px;
+    border: 1.5px solid var(--border);
+    box-shadow: 0 16px 38px -12px rgba(0, 0, 0, 0.18);
+  }
+}
+
+:root[data-app-style="studio"] .smriti-app-topbar {
+  margin: 10px 12px 0;
+  border-radius: 18px;
+  border: 1.5px solid var(--border);
+  box-shadow: 0 8px 22px -8px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-app-style="studio"] .smriti-page-sheet {
+  margin-top: 16px;
+  margin-bottom: 24px;
+  border-radius: 24px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-app-style="studio"] .ds-display {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+:root[data-app-style="studio"] .ds-popover,
+:root[data-app-style="studio"] [role="menu"] {
+  border-radius: 20px !important;
+  border-width: 1.5px !important;
+  box-shadow: var(--shadow-popover) !important;
+}
+
+:root[data-app-style="studio"] .ds-modal,
+:root[data-app-style="studio"] [role="dialog"] > section {
+  border-radius: 26px !important;
+  border-width: 1.5px !important;
+}
+
+:root[data-app-style="studio"] .ds-card {
+  border-radius: 18px !important;
+  border-width: 1.5px;
+  transition: transform 150ms var(--ease-studio), box-shadow 150ms var(--ease-studio), border-color 150ms;
+}
+
+:root[data-app-style="studio"] .ds-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.18);
+}
+
+/* 3. Bear & Apple Editorial Studio: Crisp serif headlines, signature accent left-bars,
+   bold high-contrast accent pills & top-trimmed context menus */
+:root[data-app-style="minimal"] {
+  --sidebar-width: 248px;
+  --topbar-height: 44px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --shadow-card: none;
+}
+
+:root[data-app-style="minimal"] .ds-display,
+:root[data-app-style="minimal"] .ds-eyebrow {
+  font-family: var(--font-serif);
+}
+
+:root[data-app-style="minimal"] .ds-eyebrow {
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+:root[data-app-style="minimal"] aside[data-testid="sidebar-panel"],
+:root[data-app-style="minimal"] aside[data-testid="sidebar-floating-preview"] {
+  border-right: 2px solid var(--border-strong);
+}
+
+:root[data-app-style="minimal"] .smriti-app-topbar {
+  border-bottom: 2px solid var(--border);
+  background: var(--background) !important;
+}
+
+:root[data-app-style="minimal"] .smriti-page-sheet {
+  border-left: 3px solid color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+:root[data-app-style="minimal"] .ds-card {
+  border-left: 3px solid var(--accent) !important;
+  border-radius: 8px !important;
+}
+
+:root[data-app-style="minimal"] .ds-popover,
+:root[data-app-style="minimal"] [role="menu"] {
+  border-top: 3px solid var(--accent) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.28) !important;
+}
+
+:root[data-app-style="minimal"] [aria-selected="true"],
+:root[data-app-style="minimal"] button[data-active="true"] {
+  border-left: 3px solid var(--accent);
+}
+
+/* 4. Arc Vibrancy Glass: Translucent frosted chrome across EVERY surface + glowing ambient mesh + pill buttons */
+:root[data-app-style="glass"] {
+  --sidebar-width: 266px;
+  --topbar-height: 46px;
+  --radius-sm: 999px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+}
+
+:root[data-app-style="glass"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(52% 45% at 10% 8%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 68%),
+    radial-gradient(48% 44% at 92% 90%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 68%);
+}
+
+:root[data-app-style="glass"] aside[data-testid="sidebar-panel"],
+:root[data-app-style="glass"] aside[data-testid="sidebar-floating-preview"],
+:root[data-app-style="glass"] .smriti-app-topbar {
+  background-color: color-mix(in srgb, var(--surface) 62%, transparent) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(1.75);
+  backdrop-filter: blur(24px) saturate(1.75);
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border)) !important;
+}
+
+@media (min-width: 768px) {
+  :root[data-app-style="glass"] aside[data-testid="sidebar-panel"] {
+    margin: 8px 0 8px 8px;
+    height: calc(100dvh - 16px);
+    border-radius: 22px;
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+    box-shadow: 0 20px 44px -16px rgba(0, 0, 0, 0.25);
+  }
+}
+
+:root[data-app-style="glass"] .ds-popover,
+:root[data-app-style="glass"] [role="menu"],
+:root[data-app-style="glass"] .ds-modal,
+:root[data-app-style="glass"] [role="dialog"] > section {
+  background-color: color-mix(in srgb, var(--surface) 72%, transparent) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.85);
+  backdrop-filter: blur(26px) saturate(1.85);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border)) !important;
+  box-shadow:
+    0 24px 56px -12px rgba(0, 0, 0, 0.34),
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+}
+
+:root[data-app-style="glass"] .ds-card {
+  background: color-mix(in srgb, var(--surface) 58%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 18px;
+}
+
+:root[data-app-style="glass"] [data-testid="sketch-dock"] > div:last-child {
+  border-radius: 9999px !important;
+  background-color: color-mix(in srgb, var(--surface) 64%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border)) !important;
+  box-shadow: 0 16px 40px -10px color-mix(in srgb, var(--accent) 26%, rgba(0,0,0,0.3)) !important;
+}
+
+/* 5. Neo-Brutal Ink (Figma Jam + Gumroad Studio): Hard 2px borders, crisp offset shadows, zero mushy blur */
+:root[data-app-style="brutal"] {
+  --sidebar-width: 260px;
+  --topbar-height: 46px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+  --shadow-card: 3px 3px 0 var(--foreground);
+  --shadow-popover: 4px 4px 0 var(--foreground);
+  --shadow-modal: 6px 6px 0 var(--foreground);
+}
+
+:root[data-app-style="brutal"] aside[data-testid="sidebar-panel"],
+:root[data-app-style="brutal"] aside[data-testid="sidebar-floating-preview"] {
+  border-right: 2px solid var(--foreground) !important;
+}
+
+:root[data-app-style="brutal"] .smriti-app-topbar {
+  border-bottom: 2px solid var(--foreground) !important;
+  background: var(--surface) !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-app-style="brutal"] .smriti-page-sheet {
+  margin-top: 14px;
+  margin-bottom: 24px;
+  border: 2px solid var(--foreground);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 5px 5px 0 var(--foreground);
+}
+
+:root[data-app-style="brutal"] .ds-card {
+  border: 2px solid var(--foreground) !important;
+  border-radius: 6px !important;
+  background: var(--surface) !important;
+  box-shadow: 3px 3px 0 var(--foreground) !important;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+:root[data-app-style="brutal"] .ds-card:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0 var(--foreground) !important;
+}
+
+:root[data-app-style="brutal"] .ds-popover,
+:root[data-app-style="brutal"] [role="menu"] {
+  border: 2px solid var(--foreground) !important;
+  border-radius: 6px !important;
+  background: var(--surface) !important;
+  backdrop-filter: none !important;
+  box-shadow: 4px 4px 0 var(--foreground) !important;
+}
+
+:root[data-app-style="brutal"] .ds-modal,
+:root[data-app-style="brutal"] [role="dialog"] > section {
+  border: 2px solid var(--foreground) !important;
+  border-radius: 8px !important;
+  box-shadow: 6px 6px 0 var(--foreground) !important;
+}
+
+:root[data-app-style="brutal"] [data-testid="sketch-dock"] > div:last-child {
+  border: 2px solid var(--foreground) !important;
+  border-radius: 10px !important;
+  background: var(--surface) !important;
+  backdrop-filter: none !important;
+  box-shadow: 4px 4px 0 var(--foreground) !important;
+}
+
+:root[data-app-style="brutal"] .ds-eyebrow {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+/* Offset topbar & home header title neatly when desktop sidebar is Notion-collapsed */
+@media (min-width: 768px) {
+  html[data-sidebar-collapsed="true"] .smriti-collapsed-topbar-pad {
+    padding-left: 3rem !important;
+  }
+}
+
+:root[data-theme-mode="dark"] {
+  --scrim: rgba(0, 0, 0, 0.62);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --warning: #fbbf24;
+  --success: #34d399;
+}
+
+/* ========================================
+   Swiss Studio Typography Primitives
+   ======================================== */
+
+.ds-eyebrow {
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-display {
+  letter-spacing: -0.025em;
+  line-height: 1.16;
+  font-weight: 600;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.ds-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--code-font);
+  font-size: 0.625rem;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted);
+  padding: 0.2rem 0.375rem;
 }
 
 :root[data-theme-mode="dark"] {
@@ -116,19 +617,38 @@ html[data-transparent="true"] [role="menu"] {
   color: var(--foreground);
   background: transparent;
   font-size: 1rem;
-  line-height: 1.75;
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: break-word;
+  text-align: left;
+  direction: ltr;
 }
 
 .tiptap > * + * {
-  margin-top: 0.75em;
+  margin-top: 0.65em;
 }
 
 .tiptap p,
 .ProseMirror p,
 .smriti-editor-content p {
-  margin: 0.5rem 0;
+  margin: 0.65em 0;
+  text-align: left;
+}
+
+.tiptap p:first-child,
+.ProseMirror p:first-child,
+.smriti-editor-content p:first-child {
+  margin-top: 0;
+}
+
+/* Headings default to left alignment */
+.smriti-editor-content h1,
+.smriti-editor-content h2,
+.smriti-editor-content h3,
+.smriti-editor-content h4,
+.smriti-editor-content h5,
+.smriti-editor-content h6 {
+  text-align: left;
 }
 
 /* ========================================
@@ -139,27 +659,30 @@ html[data-transparent="true"] [role="menu"] {
 .ProseMirror h1,
 .smriti-editor-content h1 {
   margin: 1.5rem 0 0.75rem;
-  font-size: 2.25rem;
-  font-weight: 700;
-  line-height: 1.2;
+  font-size: 2.125rem;
+  font-weight: 650;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
 }
 
 .tiptap h2,
 .ProseMirror h2,
 .smriti-editor-content h2 {
   margin: 1.35rem 0 0.65rem;
-  font-size: 1.875rem;
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: 1.625rem;
+  font-weight: 650;
+  line-height: 1.24;
+  letter-spacing: -0.02em;
 }
 
 .tiptap h3,
 .ProseMirror h3,
 .smriti-editor-content h3 {
   margin: 1.15rem 0 0.55rem;
-  font-size: 1.5rem;
-  font-weight: 650;
+  font-size: 1.3125rem;
+  font-weight: 600;
   line-height: 1.3;
+  letter-spacing: -0.015em;
 }
 
 .ProseMirror h4,
@@ -196,7 +719,7 @@ html[data-transparent="true"] [role="menu"] {
 .ProseMirror ol,
 .smriti-editor-content ul,
 .smriti-editor-content ol {
-  margin: 0.75rem 0;
+  margin: 0.65em 0;
   padding-left: 1.5rem;
 }
 
@@ -216,15 +739,33 @@ html[data-transparent="true"] [role="menu"] {
 .ProseMirror li,
 .smriti-editor-content li {
   padding-left: 0.25rem;
-  margin: 0.2rem 0;
+  margin: 0.42em 0;
+}
+
+.tiptap li > p,
+.ProseMirror li > p,
+.smriti-editor-content li > p {
+  margin: 0.15em 0;
+}
+
+.tiptap li > p:first-child,
+.ProseMirror li > p:first-child,
+.smriti-editor-content li > p:first-child {
+  margin-top: 0;
+}
+
+.tiptap li > p:last-child,
+.ProseMirror li > p:last-child,
+.smriti-editor-content li > p:last-child {
+  margin-bottom: 0;
 }
 
 .ProseMirror ul ul,
 .ProseMirror ol ol,
 .ProseMirror ul ol,
 .ProseMirror ol ul {
-  margin-top: 0.25rem;
-  margin-bottom: 0.25rem;
+  margin-top: 0.35em;
+  margin-bottom: 0.35em;
 }
 
 /* ========================================
@@ -345,7 +886,7 @@ html[data-transparent="true"] [role="menu"] {
 
 .smriti-task-list,
 .smriti-editor-content ul[data-type="taskList"] {
-  margin: 0.75rem 0;
+  margin: 0.65em 0;
   padding: 0;
   list-style: none;
 }
@@ -355,7 +896,7 @@ html[data-transparent="true"] [role="menu"] {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
-  margin: 0.25rem 0;
+  margin: 0.42em 0;
 }
 
 .smriti-task-item > label,
@@ -379,18 +920,24 @@ html[data-transparent="true"] [role="menu"] {
 }
 
 /* ========================================
-   Empty Editor Placeholder
+   Contextual Block Placeholders & Active Focus
 ======================================== */
 
-.tiptap p.is-editor-empty:first-child::before,
-.ProseMirror p.is-editor-empty:first-child::before,
-.smriti-editor-content p.is-editor-empty:first-child::before {
+/* Show command/writing placeholder only on the focused active block when editing */
+.ProseMirror.ProseMirror-focused .smriti-block-focus.is-empty::before,
+.ProseMirror.ProseMirror-focused .smriti-block-focus .is-empty::before,
+.ProseMirror.ProseMirror-focused p.is-editor-empty:first-child::before {
   float: left;
+  text-align: left;
   height: 0;
   color: var(--muted);
-  opacity: 0.75;
+  opacity: 0.68;
   pointer-events: none;
-  content: "Start writing...";
+  content: attr(data-placeholder);
+}
+
+.ProseMirror > .smriti-block-focus {
+  border-radius: 6px;
 }
 
 /* ========================================
@@ -532,30 +1079,15 @@ body {
    ========================================= */
 
 .smriti-toolbar-track {
-  background: transparent;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
 }
 
 .smriti-mac-toolbar {
   position: relative;
-  isolation: isolate;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
-
-  /* Translucent Surface */
-  background: color-mix(in srgb, var(--surface) 72%, transparent);
-  
-  /* Consistent, clean modern border on all sides */
-  border: 1px solid var(--border);
-
-  /* Refined, balanced soft shadow */
-  box-shadow:
-    0 4px 20px -2px rgba(0, 0, 0, 0.08),
-    0 2px 6px -1px rgba(0, 0, 0, 0.04);
-
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
 }
 
 .smriti-mac-toolbar::-webkit-scrollbar {
@@ -567,34 +1099,21 @@ body {
   z-index: 1;
 }
 
-/* Dock Button Interactive States */
+/* Topbar Button Interactive States */
 .smriti-mac-toolbar .smriti-dock-button {
   position: relative;
   flex-shrink: 0;
-  transform: translateY(0) scale(1);
-  transform-origin: center;
   transition:
-    background-color 180ms ease,
-    color 180ms ease,
-    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 180ms ease;
-}
-
-.smriti-mac-toolbar .smriti-dock-button:hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.045);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.055);
+    background-color 150ms ease,
+    color 150ms ease;
 }
 
 .smriti-mac-toolbar .smriti-dock-button:active:not(:disabled) {
   transform: scale(0.96);
-  box-shadow: none;
 }
 
 .smriti-mac-toolbar .smriti-dock-button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--active) 86%, transparent);
-  box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.055),
-    0 1px 2px rgba(0, 0, 0, 0.035);
 }
 
 .smriti-mac-toolbar > div[aria-hidden="true"] {
@@ -714,4 +1233,87 @@ body {
   height: 128px;
   object-fit: cover;
   border-radius: 24%;
+}
+
+/* Collaborative Tiptap remote carets and selections (Notion-inspired subtle pill) */
+.collaboration-carets__caret {
+  position: relative;
+  border-left: 2px solid;
+  margin-left: -1px;
+  margin-right: -1px;
+  word-break: normal;
+  pointer-events: none;
+}
+
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.45em;
+  left: -2px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  user-select: none;
+  color: #ffffff;
+  padding: 2px 5px;
+  border-radius: 4px 4px 4px 0;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 20;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.collaboration-carets__selection {
+  pointer-events: none;
+}
+
+/* Lowlight / highlight.js Code Block Syntax Tokens */
+.ProseMirror pre .hljs-comment,
+.ProseMirror pre .hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+
+.ProseMirror pre .hljs-keyword,
+.ProseMirror pre .hljs-selector-tag,
+.ProseMirror pre .hljs-built_in {
+  color: #c084fc;
+  font-weight: 500;
+}
+
+.ProseMirror pre .hljs-string,
+.ProseMirror pre .hljs-attr,
+.ProseMirror pre .hljs-symbol {
+  color: #34d399;
+}
+
+.ProseMirror pre .hljs-number,
+.ProseMirror pre .hljs-literal {
+  color: #fb923c;
+}
+
+.ProseMirror pre .hljs-title,
+.ProseMirror pre .hljs-function .hljs-title,
+.ProseMirror pre .hljs-section {
+  color: #60a5fa;
+}
+
+.ProseMirror pre .hljs-type,
+.ProseMirror pre .hljs-class .hljs-title,
+.ProseMirror pre .hljs-params {
+  color: #f472b6;
+}
+
+/* Invisible Formatting Characters */
+.smriti-invis-space,
+.smriti-invis-tab,
+.smriti-invis-break,
+.smriti-invis-para {
+  color: var(--accent);
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+  font-weight: 400;
+  margin-inline: 1px;
 }

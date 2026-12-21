@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -17,6 +18,7 @@ import {
   Heading2,
   Heading3,
   Italic,
+  Link2,
   Pilcrow,
   Redo2,
   Strikethrough,
@@ -29,11 +31,13 @@ import EditorFontSize from "./EditorFontSize";
 import EditorColorPicker from "./EditorColorPicker";
 import EditorHighlightPicker from "./EditorHighlightPicker";
 import AlignmentSwitch from "./AlignmentSwitch";
-import EditorMoreMenu from "./EditorMoreMenu";
+import LinkEditPopover from "./LinkEditPopover";
 import { useSelectionFormatting } from "./useSelectionFormatting";
 
 interface EditorToolbarProps {
   editor: Editor;
+  noteId?: string;
+  embedded?: boolean;
 }
 
 interface ToolbarButtonProps {
@@ -44,7 +48,7 @@ interface ToolbarButtonProps {
 }
 
 const toolbarButtonClass =
-  "smriti-dock-button inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-xl px-2 text-[var(--muted)] transition-all duration-200 hover:bg-[var(--hover)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:pointer-events-none disabled:opacity-40";
+  "smriti-dock-button inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-lg px-2 text-[var(--muted)] transition-colors duration-150 hover:bg-[var(--hover)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:pointer-events-none disabled:opacity-40";
 function ToolbarButton({
   children,
   active = false,
@@ -89,14 +93,21 @@ const styleItems = [
   { value: "h6", label: "Heading 6", icon: Heading3 },
 ] as const;
 
+const emptySubscribe = () => () => {};
+
 export default function EditorToolbar({
   editor,
+  embedded = false,
 }: EditorToolbarProps) {
   const formatting = useSelectionFormatting(editor);
 
   const [, forceUpdate] = useState(0);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   const [menuPosition, setMenuPosition] = useState({
     top: 0,
@@ -105,10 +116,40 @@ export default function EditorToolbar({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const linkButtonRef = useRef<HTMLButtonElement>(null);
+
+  const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
+  const [linkAnchorPosition, setLinkAnchorPosition] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const handleOpenLinkPopover = () => {
+    const rect = linkButtonRef.current?.getBoundingClientRect();
+    if (rect) {
+      setLinkAnchorPosition({
+        top: rect.bottom + 8,
+        left: Math.max(16, rect.left - 100),
+      });
+    }
+    setLinkPopoverOpen(true);
+  };
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k" &&
+        editor.isFocused
+      ) {
+        e.preventDefault();
+        handleOpenLinkPopover();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [editor]);
 
   useEffect(() => {
     const update = () => forceUpdate((value) => value + 1);
@@ -214,38 +255,48 @@ export default function EditorToolbar({
   };
 
   return (
-    <div className="smriti-toolbar-track relative z-30 flex w-full shrink-0 justify-center px-3 py-3 text-[var(--foreground)] sm:px-5">
+    <div
+      className={
+        embedded
+          ? "flex w-full min-w-0 max-w-full @container items-center justify-center text-[var(--foreground)]"
+          : "smriti-toolbar-track relative z-30 w-full shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 px-2 py-1.5 text-[var(--foreground)] backdrop-blur-md sm:px-4"
+      }
+    >
       <div
-        className="smriti-mac-toolbar relative flex min-w-0 max-w-full items-center gap-0.5 rounded-full border px-2 py-2"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--border)",
-        }}
+        className={
+          embedded
+            ? "flex min-w-0 max-w-full items-center justify-start @[240px]:justify-center gap-0.5 overflow-x-auto hide-scrollbar"
+            : "smriti-mac-toolbar mx-auto flex w-full max-w-5xl items-center gap-0.5 overflow-x-auto"
+        }
       >
-      {/* Undo / Redo */}
-      <ToolbarButton
-        title="Undo"
-        onClick={() => editor.chain().focus().undo().run()}
-      >
-        <Undo2 size={16} />
-      </ToolbarButton>
+      {/* Undo / Redo (shown on tablet+ containers; always available inside •••) */}
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center @[560px]:gap-0.5" : "flex items-center gap-0.5"}>
+        <ToolbarButton
+          title="Undo"
+          onClick={() => editor.chain().focus().undo().run()}
+        >
+          <Undo2 size={16} />
+        </ToolbarButton>
 
-      <ToolbarButton
-        title="Redo"
-        onClick={() => editor.chain().focus().redo().run()}
-      >
-        <Redo2 size={16} />
-      </ToolbarButton>
+        <ToolbarButton
+          title="Redo"
+          onClick={() => editor.chain().focus().redo().run()}
+        >
+          <Redo2 size={16} />
+        </ToolbarButton>
 
-      <Divider />
+        <Divider />
+      </div>
 
       {/* Font family / size */}
-      <EditorFontFamily editor={editor} formatting={formatting} />
-      <EditorFontSize editor={editor} formatting={formatting} />
+      <div className={embedded ? "hidden @[760px]:flex @[760px]:items-center @[760px]:gap-0.5" : "flex items-center gap-0.5"}>
+        <EditorFontFamily editor={editor} formatting={formatting} />
+        <EditorFontSize editor={editor} formatting={formatting} />
 
-      <Divider />
+        <Divider />
+      </div>
 
-      {/* Basic formatting */}
+      {/* Core formatting */}
       <ToolbarButton
         title="Bold"
         active={formatting.bold}
@@ -262,27 +313,44 @@ export default function EditorToolbar({
         <Italic size={16} />
       </ToolbarButton>
 
-      <ToolbarButton
-        title="Underline"
-        active={formatting.underline}
-        onClick={() => editor.chain().focus().toggleUnderline().run()}
-      >
-        <Underline size={16} />
-      </ToolbarButton>
+      <div className={embedded ? "hidden @[420px]:flex @[420px]:items-center" : "flex items-center"}>
+        <ToolbarButton
+          title="Underline"
+          active={formatting.underline}
+          onClick={() => editor.chain().focus().toggleUnderline().run()}
+        >
+          <Underline size={16} />
+        </ToolbarButton>
+      </div>
 
-      <ToolbarButton
-        title="Strikethrough"
-        active={formatting.strike}
-        onClick={() => editor.chain().focus().toggleStrike().run()}
-      >
-        <Strikethrough size={16} />
-      </ToolbarButton>
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center" : "flex items-center"}>
+        <ToolbarButton
+          title="Strikethrough"
+          active={formatting.strike}
+          onClick={() => editor.chain().focus().toggleStrike().run()}
+        >
+          <Strikethrough size={16} />
+        </ToolbarButton>
+      </div>
 
-      <Divider />
+      <div className={embedded ? "hidden @[300px]:flex @[300px]:items-center" : "flex items-center"}>
+        <span ref={linkButtonRef} className="inline-flex">
+          <ToolbarButton
+            title="Insert Link (Ctrl+K)"
+            active={editor.isActive("link")}
+            onClick={handleOpenLinkPopover}
+          >
+            <Link2 size={16} />
+          </ToolbarButton>
+        </span>
+      </div>
 
       {/* Text color / highlight */}
-      <EditorColorPicker editor={editor} formatting={formatting} />
-      <EditorHighlightPicker editor={editor} formatting={formatting} />
+      <div className={embedded ? "hidden @[340px]:flex @[340px]:items-center" : "flex items-center"}>
+        <Divider />
+        <EditorColorPicker editor={editor} formatting={formatting} />
+        <EditorHighlightPicker editor={editor} formatting={formatting} />
+      </div>
 
       <Divider />
 
@@ -298,7 +366,7 @@ export default function EditorToolbar({
           if (!styleMenuOpen) updateMenuPosition();
           setStyleMenuOpen((open) => !open);
         }}
-        className="smriti-dock-button flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-[var(--muted)] transition-all duration-200 hover:bg-[var(--hover)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        className="smriti-dock-button flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[var(--muted)] transition-colors duration-150 hover:bg-[var(--hover)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
       >
         <CurrentIcon size={16} />
 
@@ -361,19 +429,22 @@ export default function EditorToolbar({
           document.body,
         )}
 
-      <Divider />
-
-      {/* Alignment */}
-      <AlignmentSwitch
-        editor={editor}
-        alignment={formatting.alignment}
-      />
-
-      <Divider />
-
-      {/* More options */}
-      <EditorMoreMenu editor={editor} />
+      {/* Alignment (shown at tablet+ container sizes) */}
+      <div className={embedded ? "hidden @[560px]:flex @[560px]:items-center" : "flex items-center"}>
+        <Divider />
+        <AlignmentSwitch
+          editor={editor}
+          alignment={formatting.alignment}
+        />
       </div>
+      </div>
+
+      <LinkEditPopover
+        editor={editor}
+        open={linkPopoverOpen}
+        onClose={() => setLinkPopoverOpen(false)}
+        anchorPosition={linkAnchorPosition}
+      />
     </div>
   );
 }

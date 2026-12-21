@@ -2,8 +2,12 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, JetBrains_Mono } from "next/font/google";
 
 import { SmritiThemeProvider } from "@/themes/ThemeProvider";
+import { SmritiSettingsProvider } from "@/settings/SettingsProvider";
 import { SerwistProvider } from "./SerwistProvider";
 import ThemeScript from "@/themes/ThemeScript";
+import { SyncProvider } from "@/components/SyncProvider";
+import OfflineIndicator from "@/components/OfflineIndicator";
+import ThemePicker from "@/components/theme/ThemePicker";
 
 import "./globals.css";
 
@@ -64,9 +68,17 @@ export default function RootLayout({
       <head>
         <ThemeScript />
       </head>
-      <body className="flex min-h-full flex-col bg-[var(--background)] text-[var(--foreground)]">
+      <body className="flex min-h-full flex-col bg-[var(--background)] font-sans text-[var(--foreground)]">
         <SerwistProvider swUrl="/sw.js">
-          <SmritiThemeProvider>{children}</SmritiThemeProvider>
+          <SmritiThemeProvider>
+            <SmritiSettingsProvider>
+              <SyncProvider>
+                <OfflineIndicator />
+                <ThemePicker />
+                {children}
+              </SyncProvider>
+            </SmritiSettingsProvider>
+          </SmritiThemeProvider>
         </SerwistProvider>
       </body>
     </html>

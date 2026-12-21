@@ -104,6 +104,10 @@ const tr = (
 
 export const themes: SmritiTheme[] = [
   /* ───────────────────────── MODERN ───────────────────────── */
+  t("notion-light", "Notion Light", "Classic Notion daylight paper with crisp ink and warm stone sidebar", "Modern", "light",
+    ["#FFFFFF", "#F7F7F5", "#FFFFFF", "#37352F", "#787774", "#E9E9E7", "#EFEFEE", "#E3E2E0", "#2383E2", "#FFFFFF"]),
+  t("notion-dark", "Notion Dark", "Signature Notion obsidian canvas with warm charcoal sidebar", "Modern", "dark",
+    ["#191919", "#202020", "#252525", "#E3E2E0", "#9B9A97", "#2F2F2F", "#2C2C2C", "#373737", "#529CCA", "#FFFFFF"]),
   t("classic-dark", "Classic Dark", "Neutral dark surfaces with soft light-grey accents", "Modern", "dark",
     ["#111111", "#1A1A1A", "#242424", "#F5F5F5", "#A3A3A3", "#383838", "#2A2A2A", "#333333", "#E5E5E5", "#111111"]),
   t("slate-light", "Slate Light", "Crisp slate greys with an indigo accent", "Modern", "light",
@@ -487,12 +491,23 @@ export const themeCategories: ThemeCategory[] = [
   "Transparent",
 ];
 
-export const defaultThemeId = "paper-ink";
+export const SYSTEM_THEME_ID = "system";
+export const SYSTEM_LIGHT_THEME_ID = "notion-light";
+export const SYSTEM_DARK_THEME_ID = "notion-dark";
+export const defaultThemeId = SYSTEM_THEME_ID;
 
-export const getThemeById = (id: string): SmritiTheme =>
-  themes.find((item) => item.id === id) ??
-  themes.find((item) => item.id === defaultThemeId) ??
-  themes[0];
+export const getThemeById = (id: string, prefersDark = false): SmritiTheme => {
+  if (id === SYSTEM_THEME_ID) {
+    const targetId = prefersDark ? SYSTEM_DARK_THEME_ID : SYSTEM_LIGHT_THEME_ID;
+    return themes.find((item) => item.id === targetId) ?? themes[0];
+  }
+  const fallbackId = prefersDark ? SYSTEM_DARK_THEME_ID : SYSTEM_LIGHT_THEME_ID;
+  return (
+    themes.find((item) => item.id === id) ??
+    themes.find((item) => item.id === fallbackId) ??
+    themes[0]
+  );
+};
 
 export const getThemesByCategory = (category: ThemeCategory): SmritiTheme[] =>
   themes.filter((item) => item.category === category);

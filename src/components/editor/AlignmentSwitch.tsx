@@ -1,15 +1,18 @@
-
 "use client";
 
-import type { MouseEvent } from "react";
 import type { Editor } from "@tiptap/react";
-
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  Check,
 } from "lucide-react";
+
+import {
+  EditorDropdown,
+  EditorDropdownItem,
+} from "./EditorDropdown";
 
 type Alignment = "left" | "center" | "right" | "justify";
 
@@ -18,19 +21,17 @@ interface AlignmentSwitchProps {
   alignment: string | null;
 }
 
-const ALIGNMENTS: Alignment[] = [
-  "left",
-  "center",
-  "right",
-  "justify",
+const ALIGNMENT_OPTIONS: Array<{
+  value: Alignment;
+  label: string;
+  shortcut: string;
+  icon: typeof AlignLeft;
+}> = [
+  { value: "left", label: "Align left", shortcut: "Ctrl+Shift+L", icon: AlignLeft },
+  { value: "center", label: "Align center", shortcut: "Ctrl+Shift+E", icon: AlignCenter },
+  { value: "right", label: "Align right", shortcut: "Ctrl+Shift+R", icon: AlignRight },
+  { value: "justify", label: "Justify", shortcut: "Ctrl+Shift+J", icon: AlignJustify },
 ];
-
-const ALIGNMENT_LABELS: Record<Alignment, string> = {
-  left: "Left",
-  center: "Center",
-  right: "Right",
-  justify: "Justify",
-};
 
 function getAlignment(value: string | null): Alignment {
   if (
@@ -45,66 +46,71 @@ function getAlignment(value: string | null): Alignment {
   return "left";
 }
 
-function getNextAlignment(current: Alignment): Alignment {
-  const index = ALIGNMENTS.indexOf(current);
-  return ALIGNMENTS[(index + 1) % ALIGNMENTS.length];
-}
-
-function getAlignmentIcon(alignment: Alignment) {
-  switch (alignment) {
-    case "left":
-      return AlignLeft;
-    case "center":
-      return AlignCenter;
-    case "right":
-      return AlignRight;
-    case "justify":
-      return AlignJustify;
-  }
-}
-
 export default function AlignmentSwitch({
   editor,
   alignment,
 }: AlignmentSwitchProps) {
   const currentAlignment = getAlignment(alignment);
-  const nextAlignment = getNextAlignment(currentAlignment);
-  const Icon = getAlignmentIcon(currentAlignment);
 
-  function handleMouseDown(event: MouseEvent<HTMLButtonElement>) {
-    event.preventDefault();
-
-    editor.chain().focus().setTextAlign(nextAlignment).run();
-  }
+  const renderActiveIcon = () => {
+    switch (currentAlignment) {
+      case "center":
+        return <AlignCenter size={16} />;
+      case "right":
+        return <AlignRight size={16} />;
+      case "justify":
+        return <AlignJustify size={16} />;
+      case "left":
+      default:
+        return <AlignLeft size={16} />;
+    }
+  };
 
   return (
-    <button
-      type="button"
-      title={`Alignment: ${ALIGNMENT_LABELS[currentAlignment]} — click for ${ALIGNMENT_LABELS[nextAlignment]}`}
-      aria-label={`Text alignment: ${ALIGNMENT_LABELS[currentAlignment]}`}
-      aria-pressed={currentAlignment !== "left"}
-      onMouseDown={handleMouseDown}
-      className="
-        group relative flex h-8 w-9 shrink-0 items-center justify-center
-        rounded-lg text-[var(--muted)]
-        transition-all duration-150
-        hover:bg-[var(--hover)] hover:text-[var(--foreground)]
-        active:scale-95
-        focus-visible:outline-none
-        focus-visible:ring-2 focus-visible:ring-[var(--accent)]
-      "
+    <EditorDropdown
+      label={`Alignment: ${currentAlignment.charAt(0).toUpperCase() + currentAlignment.slice(1)}`}
+      width={220}
+      trigger={renderActiveIcon()}
+      triggerClassName={
+        currentAlignment !== "left"
+          ? "bg-[var(--active)] text-[var(--foreground)]"
+          : undefined
+      }
     >
-      <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
+      {(close) => (
+        <>
+          <div className="px-2.5 pb-1.5 pt-1">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">
+              Text alignment
+            </span>
+          </div>
 
-      <span
-        className="
-          pointer-events-none absolute bottom-[3px]
-          h-[2px] w-3 rounded-full
-          bg-[var(--accent)]
-          transition-all duration-150 group-hover:w-4
-        "
-        aria-hidden="true"
-      />
-    </button>
+          {ALIGNMENT_OPTIONS.map((item) => {
+            const Icon = item.icon;
+            const isSelected = currentAlignment === item.value;
+
+            return (
+              <EditorDropdownItem
+                key={item.value}
+                active={isSelected}
+                onClick={() => {
+                  editor.chain().focus().setTextAlign(item.value).run();
+                  close();
+                }}
+              >
+                <Icon size={15} className="shrink-0 text-[var(--muted)]" />
+                <span className="flex-1">{item.label}</span>
+                <span className="text-[10px] text-[var(--muted)]">
+                  {item.shortcut}
+                </span>
+                {isSelected && (
+                  <Check size={14} className="shrink-0 text-[var(--accent)]" />
+                )}
+              </EditorDropdownItem>
+            );
+          })}
+        </>
+      )}
+    </EditorDropdown>
   );
 }
