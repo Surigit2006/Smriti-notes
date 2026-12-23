@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, RotateCcw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -147,24 +147,38 @@ export default function TrashView({
         {/* Header */}
         <header className="shrink-0 border-b border-[var(--border)] px-5 py-4 sm:px-6 sm:py-5">
           <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <Trash2 size={18} className="text-[var(--muted)]" />
-                <h2 className="ds-display text-lg sm:text-xl">Trash</h2>
-              </div>
+            <div className="flex min-w-0 items-start gap-2">
+              {asPage && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Back to Home"
+                  title="Back to Home"
+                  data-testid="trash-back-home-btn"
+                  className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] active:bg-[var(--active)]"
+                >
+                  <ArrowLeft size={17} />
+                </button>
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Trash2 size={18} className="text-[var(--muted)]" />
+                  <h2 className="ds-display text-lg sm:text-xl">Trash</h2>
+                </div>
 
-              <p className="mt-1 text-xs text-[var(--muted)] sm:text-sm">
-                {notes.length === 0 ? (
-                  "Deleted notes will show up here."
-                ) : (
-                  <>
-                    <span className="font-medium tabular-nums text-[var(--foreground)]">
-                      {noteCount(notes.length)}
-                    </span>{" "}
-                    in Trash. Restore them or delete them for good.
-                  </>
-                )}
-              </p>
+                <p className="mt-1 text-xs text-[var(--muted)] sm:text-sm">
+                  {notes.length === 0 ? (
+                    "Deleted notes will show up here."
+                  ) : (
+                    <>
+                      <span className="font-medium tabular-nums text-[var(--foreground)]">
+                        {noteCount(notes.length)}
+                      </span>{" "}
+                      in Trash. Restore them or delete them for good.
+                    </>
+                  )}
+                </p>
+              </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">

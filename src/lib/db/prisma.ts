@@ -1,14 +1,16 @@
 import { neonConfig } from "@neondatabase/serverless";
-import { PrismaNeon } from "@prisma/adapter-neon";
+import { PrismaNeon, PrismaNeonHttp } from "@prisma/adapter-neon";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@/generated/prisma/client";
 
 type GlobalWithPrisma = typeof globalThis & {
   __smritiPrisma?: PrismaClient;
   __smritiPrismaUrl?: string;
+  __smritiPrismaHttp?: PrismaClient;
+  __smritiPrismaHttpUrl?: string;
 };
 
-function isCloudflareWorkerRuntime(): boolean {
+export function isCloudflareWorkerRuntime(): boolean {
   return (
     typeof navigator !== "undefined" &&
     navigator.userAgent === "Cloudflare-Workers"
@@ -51,9 +53,42 @@ function createPrismaClient(connectionString: string): PrismaClient {
   return new PrismaClient({ adapter });
 }
 
+function createPrismaHttpClient(connectionString: string): PrismaClient {
+  if (!isCloudflareWorkerRuntime() && isLocalPostgresUrl(connectionString)) {
+    const adapter = new PrismaPg({ connectionString });
+    return new PrismaClient({ adapter });
+  }
+
+  const adapter = new PrismaNeonHttp(connectionString, {});
+  return new PrismaClient({ adapter });
+}
+
+/**
+ * Returns a stateless HTTP-backed PrismaClient on Neon (safe to cache across
+ * Cloudflare Worker requests — no WebSocket pool, no per-request WASM init).
+ * Use for read-only and single-query routes (anything that does not call `$transaction`).
+ */
+export function getPrismaHttp(): PrismaClient {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error(
+      "DATABASE_URL is not configured. Set it in .env or your deployment environment.",
+    );
+  }
+
+  const g = globalThis as GlobalWithPrisma;
+  if (!g.__smritiPrismaHttp || g.__smritiPrismaHttpUrl !== connectionString) {
+    g.__smritiPrismaHttp = createPrismaHttpClient(connectionString);
+    g.__smritiPrismaHttpUrl = connectionString;
+  }
+
+  return g.__smritiPrismaHttp;
+}
+
 /**
  * Returns a PrismaClient configured for either Neon (Cloudflare Workers / serverless)
  * or local Postgres (Node.js / Docker Compose), initialized lazily at request time.
+ * Supports interactive `$transaction` via WebSocket on Neon.
  */
 export function getPrisma(): PrismaClient {
   const connectionString = process.env.DATABASE_URL;

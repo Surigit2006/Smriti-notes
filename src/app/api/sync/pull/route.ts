@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 import type { CollaboratorRole } from "@/lib/collab/types";
 import type { SyncPullResponse } from "@/lib/sync/types";
 
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     sinceDate = parsed;
   }
 
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
   const serverTime = new Date().toISOString();
 
   const where = {

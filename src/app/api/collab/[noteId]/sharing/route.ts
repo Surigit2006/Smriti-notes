@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrisma, getPrismaHttp } from "@/lib/db/prisma";
 import {
   canManageSharing,
   canRead,
@@ -37,7 +37,7 @@ export async function GET(
     const { noteId } = await context.params;
     const user = await getAuthenticatedUser(request);
     const shareToken = parseShareTokenFromRequest(request);
-    const prisma = getPrisma();
+    const prisma = getPrismaHttp();
 
     const access = await resolveEffectiveRole(
       prisma,

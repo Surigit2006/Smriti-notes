@@ -267,11 +267,11 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
     await configureSyncSession("u1");
 
     expect(callOrder).toEqual([
+      "pull",
       "push:note",
       "presign",
       "upload-db",
       "push:asset",
-      "pull",
     ]);
     expect(await db.syncOutbox.count()).toBe(0);
     const savedAsset = await db.assets.get(asset.id);

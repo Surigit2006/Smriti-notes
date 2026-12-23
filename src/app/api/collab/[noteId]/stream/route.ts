@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import {
+  getPrismaHttp,
+  isCloudflareWorkerRuntime,
+} from "@/lib/db/prisma";
 import {
   listCollabMessagesAcid,
   loadMergedCollabStateAcid,
@@ -16,9 +19,11 @@ import {
   uint8ArrayToBase64,
 } from "@/lib/collab/routeHelpers";
 
-const STREAM_WINDOW_MS = 50_000;
-const POLL_INTERVAL_MS = 850;
-const KEEPALIVE_MS = 15_000;
+// Keep Worker stream invocations short and lightweight so we stay well below
+// Cloudflare Workers CPU limits while still delivering near-realtime updates.
+const STREAM_WINDOW_MS = isCloudflareWorkerRuntime() ? 12_000 : 25_000;
+const POLL_INTERVAL_MS = isCloudflareWorkerRuntime() ? 3_000 : 2_000;
+const KEEPALIVE_MS = 10_000;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -45,7 +50,7 @@ export async function GET(
   const { noteId } = await context.params;
   const user = await getAuthenticatedUser(request);
   const shareToken = parseShareTokenFromRequest(request);
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
 
   const access = await resolveEffectiveRole(
     prisma,
@@ -66,17 +71,46 @@ export async function GET(
   let lastLogId = BigInt(url.searchParams.get("sinceLogId") || "0");
   let lastChatSeq = Number(url.searchParams.get("sinceChatSeq") || "0") || 0;
   let lastPresenceKey = "";
-  let lastAccessSignature = "";
 
-  const initialSnap = await prisma.collabDocState.findUnique({
-    where: { noteId },
-    select: { snapshotVersion: true },
-  });
+  const [initialSnap, collabCount, pendingReqCount] = await Promise.all([
+    prisma.collabDocState.findUnique({
+      where: { noteId },
+      select: { snapshotVersion: true },
+    }),
+    prisma.noteCollaborator.count({
+      where: {
+        noteId,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
+    }),
+    canManageSharing(access.role)
+      ? prisma.accessRequest.count({
+          where: { noteId, status: "PENDING" },
+        })
+      : Promise.resolve(0),
+  ]);
+
   const sinceSnapParam = url.searchParams.get("sinceSnapshotVersion");
   let lastSnapshotVersion =
     sinceSnapParam !== null
       ? Number(sinceSnapParam) || 0
       : (initialSnap?.snapshotVersion ?? 0);
+
+  const initialAccessPayload = {
+    effectiveRole: access.role,
+    isPrimaryOwner: access.isPrimaryOwner,
+    membershipType: access.membershipType,
+    canReshare: access.canReshare,
+    isLocked: access.isLocked,
+    isPublic: access.isPublic,
+    sharePolicy: access.sharePolicy,
+    publicAllowComments: access.publicAllowComments,
+    publicAllowCopy: access.publicAllowCopy,
+    isSharedOrPublic: access.isSharedOrPublic,
+    collaboratorCount: collabCount,
+    pendingRequestsCount: canManageSharing(access.role) ? pendingReqCount : 0,
+    ownerId: access.rootOwnerId,
+  };
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -91,62 +125,26 @@ export async function GET(
       let lastKeepaliveAt = startedAt;
 
       try {
+        // Send initial access snapshot once per stream window instead of re-querying
+        // full role/collaborator/request counts on every poll tick.
+        sendEvent("access", initialAccessPayload);
+
         while (
           !request.signal.aborted &&
           Date.now() - startedAt < STREAM_WINDOW_MS
         ) {
-          const [snap, latestLog, chatResult, latestAccess, collabCount, pendingReqCount] =
-            await Promise.all([
-              prisma.collabDocState.findUnique({
-                where: { noteId },
-                select: { snapshotVersion: true },
-              }),
-              prisma.collabUpdateLog.findFirst({
-                where: { noteId },
-                orderBy: { id: "desc" },
-                select: { id: true },
-              }),
-              listCollabMessagesAcid(prisma, noteId, lastChatSeq),
-              resolveEffectiveRole(prisma, noteId, user?.id ?? null, shareToken),
-              prisma.noteCollaborator.count({
-                where: {
-                  noteId,
-                  OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-                },
-              }),
-              canManageSharing(access.role)
-                ? prisma.accessRequest.count({
-                    where: { noteId, status: "PENDING" },
-                  })
-                : Promise.resolve(0),
-            ]);
-
-          const accessPayload = {
-            effectiveRole: latestAccess.role,
-            isPrimaryOwner: latestAccess.isPrimaryOwner,
-            membershipType: latestAccess.membershipType,
-            canReshare: latestAccess.canReshare,
-            isLocked: latestAccess.isLocked,
-            isPublic: latestAccess.isPublic,
-            sharePolicy: latestAccess.sharePolicy,
-            publicAllowComments: latestAccess.publicAllowComments,
-            publicAllowCopy: latestAccess.publicAllowCopy,
-            isSharedOrPublic: latestAccess.isSharedOrPublic,
-            collaboratorCount: collabCount,
-            pendingRequestsCount: canManageSharing(latestAccess.role)
-              ? pendingReqCount
-              : 0,
-            ownerId: latestAccess.rootOwnerId,
-          };
-          const accessSig = JSON.stringify(accessPayload);
-          if (accessSig !== lastAccessSignature) {
-            lastAccessSignature = accessSig;
-            sendEvent("access", accessPayload);
-          }
-
-          if (!latestAccess.exists || !canRead(latestAccess.role)) {
-            break;
-          }
+          const [snap, latestLog, chatResult] = await Promise.all([
+            prisma.collabDocState.findUnique({
+              where: { noteId },
+              select: { snapshotVersion: true },
+            }),
+            prisma.collabUpdateLog.findFirst({
+              where: { noteId },
+              orderBy: { id: "desc" },
+              select: { id: true },
+            }),
+            listCollabMessagesAcid(prisma, noteId, lastChatSeq),
+          ]);
 
           const currentSnapVersion = snap?.snapshotVersion ?? 0;
           const currentLogId = latestLog?.id ?? BigInt(0);
@@ -199,6 +197,10 @@ export async function GET(
           }
 
           await sleep(POLL_INTERVAL_MS, request.signal);
+        }
+
+        if (!request.signal.aborted) {
+          sendEvent("reconnect", { reason: "window_complete" });
         }
       } catch (error) {
         if (!request.signal.aborted) {

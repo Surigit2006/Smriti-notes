@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   Database,
   KeyRound,
@@ -397,6 +398,18 @@ export default function WorkspaceSettingsModal({
       >
         <header className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-3 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-center gap-2.5">
+            {asPage && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Back to Home"
+                title="Back to Home"
+                data-testid="settings-back-home-btn"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] active:bg-[var(--active)]"
+              >
+                <ArrowLeft size={17} />
+              </button>
+            )}
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)]">
               <SlidersHorizontal size={16} />
             </span>
