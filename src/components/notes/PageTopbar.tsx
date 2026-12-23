@@ -168,6 +168,7 @@ export default function PageTopbar({
   onCreateSubpage,
   onTogglePin,
   onTrashNote,
+  onGoHome,
 }: PageTopbarProps) {
   const { settings, updateSetting } = useSmritiSettings();
   const collab = useOptionalCollab();
@@ -448,7 +449,7 @@ export default function PageTopbar({
           : "flex items-center justify-between gap-2"
       }`}
     >
-      {/* Left: Page hierarchy (OS provides Back navigation on Mobile/Tablet) */}
+      {/* Left: Back to Home (Mobile/Tablet) + Page hierarchy */}
       <div
         className={`flex min-w-0 items-center gap-1 ${
           showInlineTools
@@ -456,6 +457,18 @@ export default function PageTopbar({
             : "flex-1"
         }`}
       >
+        {onGoHome && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            title="Back to Home"
+            aria-label="Back to Home"
+            data-testid="topbar-back-home-btn"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] active:bg-[var(--active)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
         {settings.pageIndicatorPlacement === "topbar" ? (
           <NotionPagesMenu

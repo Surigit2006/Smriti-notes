@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDownUp,
+  ArrowLeft,
   Cloud,
   Database,
   Download,
@@ -532,6 +533,19 @@ export default function LibraryView({
         <header className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)]/95 px-3.5 py-3 sm:px-7 sm:py-5">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                {asPage && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Back to Home"
+                    title="Back to Home"
+                    data-testid="library-back-home-btn"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] active:bg-[var(--active)]"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                )}
               <div className="min-w-0">
                 <div className="ds-eyebrow hidden items-center gap-2 sm:flex">
                   <Library className="h-3.5 w-3.5" />
@@ -556,6 +570,7 @@ export default function LibraryView({
                     </span>
                   </button>
                 </div>
+              </div>
               </div>
 
               {!asPage && (

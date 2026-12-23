@@ -82,7 +82,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState === "visible" && user?.id && navigator.onLine) {
         void syncNow();
       }
-    }, 15_000);
+    }, 60_000);
 
     return () => {
       window.removeEventListener("online", handleOnline);

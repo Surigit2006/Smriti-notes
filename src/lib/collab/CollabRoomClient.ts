@@ -133,6 +133,7 @@ export class CollabRoomClient {
   private lastSnapshotVersion = 0;
   private lastChatSeq = 0;
   private startAttempts = 0;
+  private reconnectAttempts = 0;
   private serverConfirmedNote = false;
   private inFlightFlush = false;
   private bootstrappedServer = false;
@@ -210,7 +211,12 @@ export class CollabRoomClient {
     if (typeof window !== "undefined") {
       window.addEventListener("online", this.handleOnline);
       window.addEventListener("offline", this.handleOffline);
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
     }
+  }
+
+  private shouldRunLiveCollab(): boolean {
+    return Boolean(this.snapshot.isSharedOrPublic || this.shareToken);
   }
 
   subscribe(listener: SnapshotListener): () => void {
@@ -273,6 +279,13 @@ export class CollabRoomClient {
     }
 
     if (!this.user && !this.shareToken) {
+      this.emit({ connectionState: "local-only" });
+      return { hadServerCrdtState: false };
+    }
+
+    // Private solo notes sync via SyncProvider (/api/sync/push & /pull).
+    // Avoid hammering /api/collab/* and opening SSE streams until the note is shared or public.
+    if (!this.shouldRunLiveCollab()) {
       this.emit({ connectionState: "local-only" });
       return { hadServerCrdtState: false };
     }
@@ -405,14 +418,16 @@ export class CollabRoomClient {
         }
       }
 
-      this.openStream();
+      if (this.shouldRunLiveCollab()) {
+        this.openStream();
+        this.sendPresenceHeartbeat({
+          surface:
+            (this.awareness.getLocalState()?.user as { surface?: "page" | "sketchbook" | "workbench" } | undefined)
+              ?.surface ?? "page",
+        });
+      }
       void this.flushPendingUpdates();
       void this.flushPendingOutboxMessages();
-      this.sendPresenceHeartbeat({
-        surface:
-          (this.awareness.getLocalState()?.user as { surface?: "page" | "sketchbook" | "workbench" } | undefined)
-            ?.surface ?? "page",
-      });
 
       return {
         serverNotePayload: data.note,
@@ -457,6 +472,8 @@ export class CollabRoomClient {
         access?: Partial<CollabRoomAccessInfo>;
       };
       if (data.access) {
+        const nextSharedOrPublic =
+          data.access.isSharedOrPublic ?? this.snapshot.isSharedOrPublic;
         this.emit({
           effectiveRole:
             data.access.effectiveRole ??
@@ -475,14 +492,20 @@ export class CollabRoomClient {
             this.snapshot.publicAllowComments,
           publicAllowCopy:
             data.access.publicAllowCopy ?? this.snapshot.publicAllowCopy,
-          isSharedOrPublic:
-            data.access.isSharedOrPublic ?? this.snapshot.isSharedOrPublic,
+          isSharedOrPublic: nextSharedOrPublic,
           collaboratorCount:
             data.access.collaboratorCount ?? this.snapshot.collaboratorCount,
           pendingRequestsCount:
             data.access.pendingRequestsCount ??
             this.snapshot.pendingRequestsCount,
         });
+        if (nextSharedOrPublic && !this.eventSource && !this.destroyed) {
+          void this.start();
+        } else if (!nextSharedOrPublic && !this.shareToken && this.eventSource) {
+          this.eventSource.close();
+          this.eventSource = null;
+          this.emit({ connectionState: "local-only", remotePresence: [] });
+        }
       }
     } catch {
       // Non-fatal refresh miss
@@ -564,6 +587,7 @@ export class CollabRoomClient {
   }
 
   sendPresenceHeartbeat(partial: Partial<CollabPresenceUser>): void {
+    if (!this.shouldRunLiveCollab()) return;
     this.latestPresenceDraft = {
       ...(this.latestPresenceDraft ?? {}),
       ...partial,
@@ -575,7 +599,8 @@ export class CollabRoomClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      if (this.destroyed || (!this.user && !this.shareToken)) return;
+      if (this.destroyed || (!this.user && !this.shareToken) || !this.shouldRunLiveCollab()) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const draft = this.latestPresenceDraft;
       if (!draft) return;
 
@@ -603,7 +628,7 @@ export class CollabRoomClient {
         .catch(() => {
           // Non-fatal presence heartbeat miss
         });
-    }, 320);
+    }, 2500);
   }
 
   async sendMessage(params: {
@@ -722,6 +747,7 @@ export class CollabRoomClient {
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.handleOnline);
       window.removeEventListener("offline", this.handleOffline);
+      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.retryStartTimer) clearTimeout(this.retryStartTimer);
@@ -738,7 +764,11 @@ export class CollabRoomClient {
       this.eventSource = null;
     }
 
-    if ((this.user || this.shareToken) && typeof fetch !== "undefined") {
+    if (
+      (this.user || this.shareToken) &&
+      this.shouldRunLiveCollab() &&
+      typeof fetch !== "undefined"
+    ) {
       void fetch(
         this.buildUrl(`/api/collab/${encodeURIComponent(this.noteId)}/sync`),
         {
@@ -763,6 +793,8 @@ export class CollabRoomClient {
 
   private handleOnline = () => {
     if (this.destroyed) return;
+    if (!this.shouldRunLiveCollab()) return;
+    this.reconnectAttempts = 0;
     this.emit({ connectionState: "reconnecting" });
     void this.flushPendingUpdates();
     void this.flushPendingOutboxMessages();
@@ -778,6 +810,26 @@ export class CollabRoomClient {
     this.emit({ connectionState: "offline" });
   };
 
+  private handleVisibilityChange = () => {
+    if (this.destroyed || !this.shouldRunLiveCollab()) return;
+    if (document.visibilityState === "hidden") {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      if (this.eventSource) {
+        this.eventSource.close();
+        this.eventSource = null;
+      }
+    } else if (document.visibilityState === "visible" && navigator.onLine) {
+      this.reconnectAttempts = 0;
+      if (!this.eventSource) {
+        this.openStream();
+      }
+      void this.flushPendingOutboxMessages();
+    }
+  };
+
   private handleLocalYDocUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === "remote" || origin === "local-cache") {
       return;
@@ -785,7 +837,7 @@ export class CollabRoomClient {
 
     void this.persistLocalCrdtCache();
 
-    if (!this.user && !this.shareToken) return;
+    if ((!this.user && !this.shareToken) || !this.shouldRunLiveCollab()) return;
     const role = this.snapshot.effectiveRole;
     const canModify =
       (role === "OWNER" || role === "CO_OWNER" || role === "EDITOR") &&
@@ -930,7 +982,16 @@ export class CollabRoomClient {
   }
 
   private openStream(): void {
-    if (this.destroyed || typeof EventSource === "undefined") return;
+    if (
+      this.destroyed ||
+      typeof EventSource === "undefined" ||
+      !this.shouldRunLiveCollab()
+    ) {
+      return;
+    }
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      return;
+    }
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -950,9 +1011,20 @@ export class CollabRoomClient {
 
     es.onopen = () => {
       if (!this.destroyed) {
+        this.reconnectAttempts = 0;
         this.emit({ connectionState: "live", lastError: null });
       }
     };
+
+    es.addEventListener("reconnect", () => {
+      if (this.destroyed) return;
+      es.close();
+      if (this.eventSource === es) {
+        this.eventSource = null;
+      }
+      this.reconnectAttempts = 0;
+      this.scheduleReconnect(1000);
+    });
 
     es.addEventListener("crdt", (event) => {
       if (this.destroyed) return;
@@ -1058,7 +1130,9 @@ export class CollabRoomClient {
     es.onerror = () => {
       if (this.destroyed) return;
       es.close();
-      this.eventSource = null;
+      if (this.eventSource === es) {
+        this.eventSource = null;
+      }
       this.emit({
         connectionState:
           typeof navigator !== "undefined" && !navigator.onLine
@@ -1069,15 +1143,22 @@ export class CollabRoomClient {
     };
   }
 
-  private scheduleReconnect(): void {
-    if (this.destroyed || this.reconnectTimer) return;
+  private scheduleReconnect(explicitDelayMs?: number): void {
+    if (this.destroyed || this.reconnectTimer || !this.shouldRunLiveCollab()) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    const delay =
+      explicitDelayMs ??
+      Math.min(3000 * Math.pow(2, this.reconnectAttempts), 30_000);
+    if (explicitDelayMs === undefined) {
+      this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 6);
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.destroyed) {
+      if (!this.destroyed && this.shouldRunLiveCollab()) {
         this.openStream();
       }
-    }, 1500);
+    }, delay);
   }
 
   private filterRemotePresence(list: CollabPresenceUser[]): CollabPresenceUser[] {
@@ -1086,6 +1167,7 @@ export class CollabRoomClient {
 
   private async postMessageToServer(
     localMsg: LocalCollabMessage,
+    attempt = 0,
   ): Promise<void> {
     try {
       const res = await fetch(
@@ -1110,6 +1192,13 @@ export class CollabRoomClient {
         if (res.status >= 400 && res.status < 500) {
           await db.collabMessages.update(localMsg.id, { syncState: "error" });
           await this.reloadMessagesFromDexie();
+        } else if (attempt < 3 && !this.destroyed) {
+          const retryDelay = 1500 * Math.pow(2, attempt);
+          setTimeout(() => {
+            if (!this.destroyed) {
+              void this.postMessageToServer(localMsg, attempt + 1);
+            }
+          }, retryDelay);
         }
         return;
       }
@@ -1122,6 +1211,14 @@ export class CollabRoomClient {
       this.lastChatSeq = Math.max(this.lastChatSeq, data.message.seq);
       await this.reloadMessagesFromDexie();
     } catch {
+      if (attempt < 3 && !this.destroyed && (typeof navigator === "undefined" || navigator.onLine)) {
+        const retryDelay = 1500 * Math.pow(2, attempt);
+        setTimeout(() => {
+          if (!this.destroyed) {
+            void this.postMessageToServer(localMsg, attempt + 1);
+          }
+        }, retryDelay);
+      }
       // Stays queued in Dexie with syncState: "pending" for next online retry
     }
   }

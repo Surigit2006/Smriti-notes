@@ -47,6 +47,7 @@ import {
   updateStickyNote,
 } from "@/database/stickyNotes";
 import { subscribeRemoteSyncApplied } from "@/database/syncEngine";
+import { useSyncStatus } from "@/components/SyncProvider";
 import { updateWorkbench } from "@/database/workbenches";
 import {
   createDefaultSketchbookData,
@@ -108,6 +109,12 @@ function escapeHtml(text: string): string {
 
 export default function HomePage() {
   const settingsCtx = useOptionalSmritiSettings();
+  const {
+    user: syncUser,
+    sessionPending,
+    state: syncState,
+    lastSyncedAt,
+  } = useSyncStatus();
   const defaultSketchTemplate =
     settingsCtx?.settings.defaultSketchTemplate ?? "grid";
 
@@ -250,27 +257,27 @@ export default function HomePage() {
 
     async function loadInitialData() {
       try {
-        const [localNotes, trashNotes, localFolders, localStickies, ensuredDefault] =
+        const [localNotes, trashNotes, localFolders, localStickies, allWorkspaces] =
           await Promise.all([
             getLocalNotes(),
             getTrashedNotes(),
             getLocalFolders(),
             getStickyNotes(),
-            ensureDefaultWorkspace(),
+            getLocalWorkspaces(),
           ]);
 
-        if (cancelled) return;
-
-        const allWorkspaces = await getLocalWorkspaces();
         if (cancelled) return;
 
         const storedWorkspaceId =
           typeof window !== "undefined"
             ? window.localStorage.getItem(ACTIVE_WORKSPACE_KEY)
             : null;
+        const defaultWs =
+          allWorkspaces.find((w) => w.isDefault) ?? allWorkspaces[0] ?? null;
         const resolvedWorkspaceId =
           allWorkspaces.find((w) => w.id === storedWorkspaceId)?.id ??
-          ensuredDefault.id;
+          defaultWs?.id ??
+          null;
 
         setWorkspaces(allWorkspaces);
         setActiveWorkspaceId(resolvedWorkspaceId);
@@ -395,9 +402,14 @@ export default function HomePage() {
           }
         }
 
-        const savedNoteId = targetNoteId
-          ? null
-          : localStorage.getItem(LAST_OPENED_NOTE_KEY);
+        // On mobile & tablet (< 1024px), always land on the Home screen on startup
+        // unless the user explicitly opened a deep link (?note=<id>).
+        const isCompactOnBoot =
+          typeof window !== "undefined" && window.innerWidth < 1024;
+        const savedNoteId =
+          targetNoteId || isCompactOnBoot
+            ? null
+            : localStorage.getItem(LAST_OPENED_NOTE_KEY);
 
         if (savedNoteId) {
           const savedNote = localNotes.find((note) => note.id === savedNoteId);
@@ -431,15 +443,16 @@ export default function HomePage() {
         getTrashedNotes(),
         getLocalFolders(),
         getStickyNotes(),
-        ensureDefaultWorkspace(),
+        getLocalWorkspaces(),
       ]).then(
-        async ([localNotes, trashNotes, localFolders, localStickies, defWs]) => {
+        ([localNotes, trashNotes, localFolders, localStickies, allWs]) => {
           if (cancelled) return;
-          const allWs = await getLocalWorkspaces();
-          if (cancelled) return;
+          const defWs = allWs.find((w) => w.isDefault) ?? allWs[0] ?? null;
           setWorkspaces(allWs);
           setActiveWorkspaceId((prev) =>
-            prev && allWs.some((w) => w.id === prev) ? prev : defWs.id,
+            prev && allWs.some((w) => w.id === prev)
+              ? prev
+              : (defWs?.id ?? null),
           );
           setNotes(localNotes);
           setTrashedNotes(trashNotes);
@@ -473,6 +486,48 @@ export default function HomePage() {
       unsubscribeRemoteCollab();
     };
   }, []);
+
+  // Create a default workspace ONLY once we know no workspaces exist locally AND
+  // (for authenticated users) after the initial cloud pull has completed so login
+  // never creates duplicate "Personal Workspace" rows.
+  useEffect(() => {
+    if (!isHydrated || sessionPending || workspaces.length > 0) return;
+
+    const isAuthenticated = Boolean(syncUser?.id);
+    if (isAuthenticated) {
+      const hasCompletedInitialPull =
+        syncState === "synced" || Boolean(lastSyncedAt);
+      const isOffline =
+        syncState === "offline" ||
+        (typeof navigator !== "undefined" && !navigator.onLine);
+      if (!hasCompletedInitialPull && !isOffline) {
+        return;
+      }
+    }
+
+    let cancelled = false;
+    void ensureDefaultWorkspace(syncUser?.name).then(async (defWs) => {
+      if (cancelled) return;
+      const allWs = await getLocalWorkspaces();
+      if (cancelled) return;
+      setWorkspaces(allWs);
+      setActiveWorkspaceId((prev) =>
+        prev && allWs.some((w) => w.id === prev) ? prev : defWs.id,
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isHydrated,
+    sessionPending,
+    workspaces.length,
+    syncUser?.id,
+    syncUser?.name,
+    syncState,
+    lastSyncedAt,
+  ]);
 
   // Global Ctrl+K / Cmd+K shortcut for Search Dialog.
   useEffect(() => {
@@ -540,7 +595,18 @@ export default function HomePage() {
 
     if (!compactHistoryInitializedRef.current) {
       compactHistoryInitializedRef.current = true;
-      window.history.replaceState(nextState, "", targetHash);
+      if (activeView !== "home") {
+        // Seed a #home base entry first so OS/browser Back returns to Home
+        // instead of exiting the app when landing directly on a deep-linked page.
+        window.history.replaceState(
+          { ...baseState, smritiView: "home", smritiNoteId: null },
+          "",
+          "#home",
+        );
+        window.history.pushState(nextState, "", targetHash);
+      } else {
+        window.history.replaceState(nextState, "", targetHash);
+      }
       return;
     }
 

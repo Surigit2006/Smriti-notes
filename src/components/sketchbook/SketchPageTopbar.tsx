@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, Redo2, Undo2 } from "lucide-react";
+import { ArrowLeft, MoreHorizontal, Redo2, Undo2 } from "lucide-react";
 import { CollabPresenceBar } from "@/components/collab/CollabPresenceBar";
 
 interface SketchPageTopbarProps {
@@ -38,6 +38,7 @@ export function SketchPageTopbar({
   titleAriaLabel,
   disabled = false,
   icon,
+  onGoHome,
   topMetaSlot,
   leftSlot,
   showCollabBar = false,
@@ -86,6 +87,18 @@ export function SketchPageTopbar({
         {topMetaSlot}
 
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          {onGoHome && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              title="Back to Home"
+              aria-label="Back to Home"
+              data-testid="sketch-topbar-back-home-btn"
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] active:bg-[var(--active)]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
           {leftSlot}
           {icon}
           <input

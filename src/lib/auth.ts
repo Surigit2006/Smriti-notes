@@ -1,7 +1,7 @@
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { nextCookies } from "better-auth/next-js";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 
 type BetterAuthInstance = ReturnType<typeof createAuthInstance>;
 
@@ -9,13 +9,6 @@ type GlobalWithAuth = typeof globalThis & {
   __smritiAuth?: BetterAuthInstance;
   __smritiAuthKey?: string;
 };
-
-function isCloudflareWorkerRuntime(): boolean {
-  return (
-    typeof navigator !== "undefined" &&
-    navigator.userAgent === "Cloudflare-Workers"
-  );
-}
 
 export function getEnabledOAuthProviders() {
   return {
@@ -89,12 +82,18 @@ function createAuthInstance() {
 
   return betterAuth({
     appName: "Smriti Notes",
-    database: prismaAdapter(getPrisma(), {
+    database: prismaAdapter(getPrismaHttp(), {
       provider: "postgresql",
     }),
     secret: process.env.BETTER_AUTH_SECRET,
     baseURL: primaryUrl,
     ...(trustedOrigins.length > 0 ? { trustedOrigins } : {}),
+    session: {
+      cookieCache: {
+        enabled: true,
+        maxAge: 5 * 60, // 5 min signed cookie cache avoids DB round-trips per request
+      },
+    },
     advanced: {
       useSecureCookies,
     },
@@ -119,10 +118,8 @@ function createAuthInstance() {
 }
 
 export function getAuth(): BetterAuthInstance {
-  if (isCloudflareWorkerRuntime()) {
-    return createAuthInstance();
-  }
-
+  // Safe to cache even on Cloudflare Workers because getPrismaHttp() uses
+  // stateless Neon HTTP fetch (no persistent WebSocket/TCP pool).
   const g = globalThis as GlobalWithAuth;
   const cacheKey = [
     process.env.DATABASE_URL ?? "",

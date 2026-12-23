@@ -593,8 +593,19 @@ export async function syncNow(): Promise<void> {
     });
 
     try {
-      await pushOutboxItems();
-      const pulledChanges = await pullRemoteChanges(userId);
+      const lastPulledAt = await getSyncMeta("lastPulledAt");
+      let pulledChanges = false;
+
+      if (!lastPulledAt) {
+        // First sync for this user on this device: pull existing cloud workspaces/notes
+        // BEFORE pushing anything local so we never duplicate the user's default workspace.
+        pulledChanges = await pullRemoteChanges(userId);
+        await pushOutboxItems();
+      } else {
+        await pushOutboxItems();
+        pulledChanges = await pullRemoteChanges(userId);
+      }
+
       const pendingCount = await db.syncOutbox.count();
       const now = new Date().toISOString();
       await setSyncMeta("lastSyncedAt", now);
@@ -664,9 +675,6 @@ export async function configureSyncSession(userId: string | null): Promise<void>
   }
 
   const { switchedAccount } = await prepareLocalWorkspaceForUser(userId);
-  if (switchedAccount) {
-    emitRemoteApplied();
-  }
 
   const [pendingCount, lastSyncedAt] = await Promise.all([
     db.syncOutbox.count(),
@@ -682,6 +690,13 @@ export async function configureSyncSession(userId: string | null): Promise<void>
 
   if (navigator.onLine) {
     await syncNow();
+    if (switchedAccount) {
+      // Always notify UI after an account switch + initial pull so state refreshes
+      // even when the new account has 0 remote records yet.
+      emitRemoteApplied();
+    }
+  } else if (switchedAccount) {
+    emitRemoteApplied();
   }
 }
 
