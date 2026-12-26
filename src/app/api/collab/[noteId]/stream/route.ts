@@ -19,10 +19,10 @@ import {
   uint8ArrayToBase64,
 } from "@/lib/collab/routeHelpers";
 
-// Keep Worker stream invocations short and lightweight so we stay well below
-// Cloudflare Workers CPU limits while still delivering near-realtime updates.
-const STREAM_WINDOW_MS = isCloudflareWorkerRuntime() ? 12_000 : 25_000;
-const POLL_INTERVAL_MS = isCloudflareWorkerRuntime() ? 3_000 : 2_000;
+// Keep Worker stream invocations safely under Cloudflare's 100s edge idle
+// timeout while minimizing SSE reconnect Worker requests and Neon poll queries.
+const STREAM_WINDOW_MS = isCloudflareWorkerRuntime() ? 45_000 : 45_000;
+const POLL_INTERVAL_MS = isCloudflareWorkerRuntime() ? 4_000 : 2_000;
 const KEEPALIVE_MS = 10_000;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -133,21 +133,31 @@ export async function GET(
           !request.signal.aborted &&
           Date.now() - startedAt < STREAM_WINDOW_MS
         ) {
-          const [snap, latestLog, chatResult] = await Promise.all([
-            prisma.collabDocState.findUnique({
-              where: { noteId },
-              select: { snapshotVersion: true },
-            }),
-            prisma.collabUpdateLog.findFirst({
-              where: { noteId },
-              orderBy: { id: "desc" },
-              select: { id: true },
-            }),
-            listCollabMessagesAcid(prisma, noteId, lastChatSeq),
-          ]);
+          // Single lightweight query checks CRDT snapshot/log and chat sequence
+          // before pulling payloads, cutting idle Neon traffic 3x.
+          const noteVersions = await prisma.note.findUnique({
+            where: { id: noteId },
+            select: {
+              chatSeq: true,
+              deletedAt: true,
+              collabDocState: { select: { snapshotVersion: true } },
+              collabUpdates: {
+                orderBy: { id: "desc" },
+                take: 1,
+                select: { id: true },
+              },
+            },
+          });
 
-          const currentSnapVersion = snap?.snapshotVersion ?? 0;
-          const currentLogId = latestLog?.id ?? BigInt(0);
+          if (!noteVersions || noteVersions.deletedAt !== null) {
+            break;
+          }
+
+          const currentSnapVersion =
+            noteVersions.collabDocState?.snapshotVersion ?? 0;
+          const currentLogId =
+            noteVersions.collabUpdates[0]?.id ?? BigInt(0);
+          const currentChatSeq = noteVersions.chatSeq ?? 0;
 
           if (
             currentSnapVersion !== lastSnapshotVersion ||
@@ -166,12 +176,19 @@ export async function GET(
             }
           }
 
-          if (chatResult.messages.length > 0) {
-            lastChatSeq = chatResult.chatSeq;
-            sendEvent("chat", {
-              messages: chatResult.messages,
-              chatSeq: chatResult.chatSeq,
-            });
+          if (currentChatSeq > lastChatSeq) {
+            const chatResult = await listCollabMessagesAcid(
+              prisma,
+              noteId,
+              lastChatSeq,
+            );
+            if (chatResult.messages.length > 0) {
+              lastChatSeq = chatResult.chatSeq;
+              sendEvent("chat", {
+                messages: chatResult.messages,
+                chatSeq: chatResult.chatSeq,
+              });
+            }
           }
 
           const presence = pruneAndListRoomPresence(noteId);

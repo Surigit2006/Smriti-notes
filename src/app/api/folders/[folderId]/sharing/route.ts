@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import {
+  getPrisma,
+  getPrismaHttp,
+  isCloudflareWorkerRuntime,
+} from "@/lib/db/prisma";
 import { handleAcidError } from "@/lib/collab/routeHelpers";
 import type {
   CollaboratorMembershipType,
@@ -33,7 +38,7 @@ export async function GET(
     }
 
     const { folderId } = await context.params;
-    const prisma = getPrisma();
+    const prisma = getPrismaHttp();
     const folder = await prisma.folder.findUnique({
       where: { id: folderId },
       include: {
@@ -89,7 +94,8 @@ export async function PATCH(
     }
 
     const { folderId } = await context.params;
-    const prisma = getPrisma();
+    const useHttpClient = isCloudflareWorkerRuntime();
+    const prisma = useHttpClient ? getPrismaHttp() : getPrisma();
     const folder = await prisma.folder.findUnique({
       where: { id: folderId },
       select: { id: true, userId: true, deletedAt: true },
@@ -132,7 +138,9 @@ export async function PATCH(
               : undefined;
 
     const now = new Date();
-    const saved = await prisma.$transaction(async (tx) => {
+    const applyFolderPatch = async (
+      tx: PrismaClient | Prisma.TransactionClient,
+    ) => {
       const updatedFolder = await tx.folder.update({
         where: { id: folderId },
         data: {
@@ -157,7 +165,11 @@ export async function PATCH(
         data: { updatedAt: now },
       });
       return updatedFolder;
-    });
+    };
+
+    const saved = useHttpClient
+      ? await applyFolderPatch(prisma)
+      : await prisma.$transaction(applyFolderPatch);
 
     return NextResponse.json(saved);
   } catch (error) {
@@ -176,7 +188,8 @@ export async function POST(
     }
 
     const { folderId } = await context.params;
-    const prisma = getPrisma();
+    const useHttpClient = isCloudflareWorkerRuntime();
+    const prisma = useHttpClient ? getPrismaHttp() : getPrisma();
     const folder = await prisma.folder.findUnique({
       where: { id: folderId },
       select: { id: true, userId: true, deletedAt: true },
@@ -219,7 +232,9 @@ export async function POST(
       body.membershipType === "GUEST" ? "GUEST" : "MEMBER";
 
     const now = new Date();
-    const collab = await prisma.$transaction(async (tx) => {
+    const applyFolderInvite = async (
+      tx: PrismaClient | Prisma.TransactionClient,
+    ) => {
       const row = await tx.folderCollaborator.upsert({
         where: {
           folderId_userId: { folderId, userId: target.id },
@@ -245,7 +260,11 @@ export async function POST(
         data: { updatedAt: now },
       });
       return row;
-    });
+    };
+
+    const collab = useHttpClient
+      ? await applyFolderInvite(prisma)
+      : await prisma.$transaction(applyFolderInvite);
 
     return NextResponse.json({
       collaborator: {
@@ -278,7 +297,7 @@ export async function DELETE(
       return NextResponse.json({ error: "userId is required." }, { status: 400 });
     }
 
-    const prisma = getPrisma();
+    const prisma = getPrismaHttp();
     const folder = await prisma.folder.findUnique({
       where: { id: folderId },
       select: { id: true, userId: true, deletedAt: true },

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 import { canRead, resolveEffectiveRole } from "@/lib/collab/permissions";
 import { parseShareTokenFromRequest } from "@/lib/collab/routeHelpers";
 import { createPresignedDownloadUrl, isR2Configured } from "@/lib/storage/r2";
@@ -20,7 +20,7 @@ export async function GET(
   const url = new URL(request.url);
   const raw = url.searchParams.get("raw") === "1";
 
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
 
   const assetMeta = await prisma.asset.findFirst({
     where: { id, deletedAt: null },

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 import { canEdit, resolveEffectiveRole } from "@/lib/collab/permissions";
 import { buildAssetStorageKey } from "@/lib/storage/r2";
 
@@ -29,7 +29,7 @@ export async function PUT(
     );
   }
 
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
   const note = await prisma.note.findFirst({
     where: { id: noteId, deletedAt: null },
     select: { id: true, userId: true },
