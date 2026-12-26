@@ -84,6 +84,7 @@ interface CollabContextValue {
   ) => void;
   requestCanvasPinMode: boolean;
   setRequestCanvasPinMode: (active: boolean) => void;
+  ensureNotePersisted?: () => Promise<void>;
 }
 
 const CollabContext = createContext<CollabContextValue | null>(null);
@@ -92,11 +93,13 @@ export function CollabRoomProvider({
   note,
   surface,
   shareToken,
+  onEnsureNotePersisted,
   children,
 }: {
   note: LocalNote | null;
   surface: CollabSurface;
   shareToken?: string | null;
+  onEnsureNotePersisted?: (noteId: string) => Promise<void>;
   children: ReactNode;
 }) {
   const { user } = useSyncStatus();
@@ -109,6 +112,7 @@ export function CollabRoomProvider({
       surface={surface}
       shareToken={shareToken ?? null}
       user={user}
+      onEnsureNotePersisted={onEnsureNotePersisted}
     >
       {children}
     </CollabRoomSession>
@@ -120,12 +124,14 @@ function CollabRoomSession({
   surface,
   shareToken,
   user,
+  onEnsureNotePersisted,
   children,
 }: {
   note: LocalNote | null;
   surface: CollabSurface;
   shareToken: string | null;
   user: SyncUserInfo | null;
+  onEnsureNotePersisted?: (noteId: string) => Promise<void>;
   children: ReactNode;
 }) {
   const noteId = note?.id ?? null;
@@ -152,6 +158,15 @@ function CollabRoomSession({
   });
 
   const jumpHandlerRef = useRef<AnchorJumpHandler | null>(null);
+  const ensureNotePersistedRef = useRef(onEnsureNotePersisted);
+  useEffect(() => {
+    ensureNotePersistedRef.current = onEnsureNotePersisted;
+  }, [onEnsureNotePersisted]);
+
+  const ensureNotePersisted = useCallback(async () => {
+    if (!noteId || !ensureNotePersistedRef.current) return;
+    await ensureNotePersistedRef.current(noteId);
+  }, [noteId]);
 
   useEffect(() => {
     if (!noteId) return;
@@ -350,6 +365,7 @@ function CollabRoomSession({
         jumpToAnchor,
         requestCanvasPinMode,
         setRequestCanvasPinMode,
+        ensureNotePersisted,
       }}
     >
       {children}

@@ -1655,6 +1655,38 @@ export default function HomePage() {
     />
   );
 
+  async function handleEnsureNotePersistedForShare(targetNoteId: string) {
+    const inFlightPromotion = draftPromotionRef.current.get(targetNoteId);
+    if (inFlightPromotion) {
+      await inFlightPromotion;
+      return;
+    }
+
+    const draft = draftNotesByIdRef.current.get(targetNoteId);
+    if (!draft) return;
+
+    let nextTitle = draft.title;
+    if (isUntitledPlaceholder(nextTitle)) {
+      const derived = isSketchbookNote(draft)
+        ? deriveTitleFromSketchbook(
+            draft.sketchbookData,
+            isWorkbenchSketchbook(draft) ? "workbench" : "notebook",
+            draft.createdAt,
+          )
+        : deriveTitleFromNoteContent(draft.content);
+      nextTitle =
+        derived && !isUntitledPlaceholder(derived)
+          ? derived
+          : isWorkbenchSketchbook(draft)
+            ? "Shared Workbench"
+            : draft.kind === "sketchbook"
+              ? "Shared Sketch"
+              : "Shared Page";
+    }
+
+    await handleNoteChange(targetNoteId, { title: nextTitle });
+  }
+
   const collabActiveNote =
     activeView === "workbench"
       ? activeWorkbench
@@ -1682,6 +1714,7 @@ export default function HomePage() {
           note={collabActiveNote}
           surface={collabSurface}
           shareToken={activeShareToken}
+          onEnsureNotePersisted={handleEnsureNotePersistedForShare}
         >
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <div className="min-h-0 min-w-0 flex-1">
