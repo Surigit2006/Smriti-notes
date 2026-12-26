@@ -6,6 +6,8 @@ import {
   acceptShareInviteAcid,
   appendYjsUpdateAcid,
   createCollabMessageAcid,
+  loadIncrementalCollabUpdatesAcid,
+  loadMergedCollabStateAcid,
   mutateCollaboratorAcid,
   transferOwnershipAcid,
   updateCollabMessageAcid,
@@ -469,5 +471,56 @@ describe("ACID persistence, RBAC permissions, and concurrency controls", () => {
     );
     expect(expiredAccess.role).toBeNull();
     expect(canEdit(expiredAccess.role)).toBe(false);
+  });
+
+  it("loads merged CRDT state and incremental deltas without $transaction (stateless Neon HTTP compatible)", async () => {
+    const doc1 = new Y.Doc();
+    doc1.getText("content").insert(0, "Hello");
+    const snapBytes = Y.encodeStateAsUpdate(doc1);
+
+    const doc2 = new Y.Doc();
+    Y.applyUpdate(doc2, snapBytes);
+    doc2.getText("content").insert(5, " World");
+    const deltaBytes = Y.encodeStateAsUpdate(doc2, Y.encodeStateVector(doc1));
+
+    const httpPrisma = {
+      $transaction: vi.fn(() => {
+        throw new Error("Transactions are not supported in HTTP mode");
+      }),
+      collabDocState: {
+        findUnique: vi.fn(async () => ({
+          noteId: "note-http",
+          yjsState: Buffer.from(snapBytes),
+        })),
+      },
+      collabUpdateLog: {
+        findMany: vi.fn(async ({ where }: { where?: { id?: { gt?: bigint } } }) => {
+          if (where?.id?.gt !== undefined) {
+            expect(where.id.gt).toBe(BigInt(5));
+            return [{ id: BigInt(6), update: Buffer.from(deltaBytes) }];
+          }
+          return [{ id: BigInt(6), update: Buffer.from(deltaBytes) }];
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const merged = await loadMergedCollabStateAcid(httpPrisma, "note-http");
+    expect(merged.lastUpdateId).toBe("6");
+    expect(merged.mergedUpdate).not.toBeNull();
+    const verifyDoc = new Y.Doc();
+    Y.applyUpdate(verifyDoc, merged.mergedUpdate!);
+    expect(verifyDoc.getText("content").toString()).toBe("Hello World");
+
+    const inc = await loadIncrementalCollabUpdatesAcid(
+      httpPrisma,
+      "note-http",
+      BigInt(5),
+    );
+    expect(inc.lastUpdateId).toBe("6");
+    expect(inc.mergedUpdate).not.toBeNull();
+    const targetDoc = new Y.Doc();
+    Y.applyUpdate(targetDoc, snapBytes);
+    Y.applyUpdate(targetDoc, inc.mergedUpdate!);
+    expect(targetDoc.getText("content").toString()).toBe("Hello World");
   });
 });

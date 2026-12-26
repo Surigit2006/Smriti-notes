@@ -804,6 +804,8 @@ export async function transferOwnershipAcid(
 
 /**
  * Loads merged Yjs binary state (snapshot + uncompacted update log) cleanly.
+ * Uses direct read queries (no `$transaction` / advisory lock) so it works
+ * identically with both `PrismaNeon` and stateless `PrismaNeonHttp`.
  */
 export async function loadMergedCollabStateAcid(
   prisma: PrismaClient,
@@ -813,46 +815,77 @@ export async function loadMergedCollabStateAcid(
   stateVector: Uint8Array | null;
   lastUpdateId: string;
 }> {
-  return prisma.$transaction(async (tx) => {
-    await acquireNoteAdvisoryLock(tx, noteId);
+  const [snapshot, logs] = await Promise.all([
+    prisma.collabDocState.findUnique({
+      where: { noteId },
+    }),
+    prisma.collabUpdateLog.findMany({
+      where: { noteId },
+      orderBy: { id: "asc" },
+    }),
+  ]);
 
-    const [snapshot, logs] = await Promise.all([
-      tx.collabDocState.findUnique({
-        where: { noteId },
-      }),
-      tx.collabUpdateLog.findMany({
-        where: { noteId },
-        orderBy: { id: "asc" },
-      }),
-    ]);
-
-    if (!snapshot && logs.length === 0) {
-      return {
-        mergedUpdate: null,
-        stateVector: null,
-        lastUpdateId: "0",
-      };
-    }
-
-    const chunks: Uint8Array[] = [];
-    if (snapshot?.yjsState) {
-      chunks.push(new Uint8Array(snapshot.yjsState));
-    }
-    for (const row of logs) {
-      chunks.push(new Uint8Array(row.update));
-    }
-
-    const mergedUpdate =
-      chunks.length === 1 ? chunks[0] : Y.mergeUpdates(chunks);
-    const stateVector = Y.encodeStateVectorFromUpdate(mergedUpdate);
-    const lastId = logs.length > 0 ? logs[logs.length - 1].id.toString() : "0";
-
+  if (!snapshot && logs.length === 0) {
     return {
-      mergedUpdate,
-      stateVector,
-      lastUpdateId: lastId,
+      mergedUpdate: null,
+      stateVector: null,
+      lastUpdateId: "0",
     };
+  }
+
+  const chunks: Uint8Array[] = [];
+  if (snapshot?.yjsState) {
+    chunks.push(new Uint8Array(snapshot.yjsState));
+  }
+  for (const row of logs) {
+    chunks.push(new Uint8Array(row.update));
+  }
+
+  const mergedUpdate =
+    chunks.length === 1 ? chunks[0] : Y.mergeUpdates(chunks);
+  const stateVector = Y.encodeStateVectorFromUpdate(mergedUpdate);
+  const lastId = logs.length > 0 ? logs[logs.length - 1].id.toString() : "0";
+
+  return {
+    mergedUpdate,
+    stateVector,
+    lastUpdateId: lastId,
+  };
+}
+
+/**
+ * Loads and merges only incremental Yjs updates newer than `sinceLogId`,
+ * avoiding full snapshot reads/merges during active SSE streaming.
+ */
+export async function loadIncrementalCollabUpdatesAcid(
+  prisma: PrismaClient,
+  noteId: string,
+  sinceLogId: bigint,
+): Promise<{
+  mergedUpdate: Uint8Array | null;
+  lastUpdateId: string;
+}> {
+  const logs = await prisma.collabUpdateLog.findMany({
+    where: { noteId, id: { gt: sinceLogId } },
+    orderBy: { id: "asc" },
   });
+
+  if (logs.length === 0) {
+    return {
+      mergedUpdate: null,
+      lastUpdateId: sinceLogId.toString(),
+    };
+  }
+
+  const chunks = logs.map((row) => new Uint8Array(row.update));
+  const mergedUpdate =
+    chunks.length === 1 ? chunks[0] : Y.mergeUpdates(chunks);
+  const lastUpdateId = logs[logs.length - 1].id.toString();
+
+  return {
+    mergedUpdate,
+    lastUpdateId,
+  };
 }
 
 /**

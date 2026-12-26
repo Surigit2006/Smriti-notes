@@ -6,6 +6,7 @@ import {
 } from "@/lib/db/prisma";
 import {
   listCollabMessagesAcid,
+  loadIncrementalCollabUpdatesAcid,
   loadMergedCollabStateAcid,
 } from "@/lib/collab/acidPersistence";
 import { pruneAndListRoomPresence } from "@/lib/collab/awarenessStore";
@@ -20,10 +21,12 @@ import {
 } from "@/lib/collab/routeHelpers";
 
 // Keep Worker stream invocations safely under Cloudflare's 100s edge idle
-// timeout while minimizing SSE reconnect Worker requests and Neon poll queries.
-const STREAM_WINDOW_MS = isCloudflareWorkerRuntime() ? 45_000 : 45_000;
-const POLL_INTERVAL_MS = isCloudflareWorkerRuntime() ? 4_000 : 2_000;
-const KEEPALIVE_MS = 10_000;
+// timeout while polling adaptively (fast when active, backed off when idle).
+const STREAM_WINDOW_MS = isCloudflareWorkerRuntime() ? 50_000 : 50_000;
+const POLL_ACTIVE_MS = isCloudflareWorkerRuntime() ? 800 : 600;
+const POLL_IDLE_MAX_MS = isCloudflareWorkerRuntime() ? 4_000 : 2_500;
+const ACTIVE_GRACE_MS = 10_000;
+const KEEPALIVE_MS = 12_000;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -123,6 +126,8 @@ export async function GET(
 
       const startedAt = Date.now();
       let lastKeepaliveAt = startedAt;
+      let lastActivityAt = startedAt;
+      let currentPollMs = POLL_ACTIVE_MS;
 
       try {
         // Send initial access snapshot once per stream window instead of re-querying
@@ -158,20 +163,33 @@ export async function GET(
           const currentLogId =
             noteVersions.collabUpdates[0]?.id ?? BigInt(0);
           const currentChatSeq = noteVersions.chatSeq ?? 0;
+          let hadActivityThisTick = false;
 
-          if (
-            currentSnapVersion !== lastSnapshotVersion ||
-            currentLogId > lastLogId
-          ) {
+          if (currentSnapVersion !== lastSnapshotVersion) {
             lastSnapshotVersion = currentSnapVersion;
-            lastLogId = currentLogId;
-
             const merged = await loadMergedCollabStateAcid(prisma, noteId);
+            lastLogId = BigInt(merged.lastUpdateId || "0");
             if (merged.mergedUpdate) {
+              hadActivityThisTick = true;
               sendEvent("crdt", {
                 lastUpdateId: merged.lastUpdateId,
                 snapshotVersion: currentSnapVersion,
                 yjsStateBase64: uint8ArrayToBase64(merged.mergedUpdate),
+              });
+            }
+          } else if (currentLogId > lastLogId) {
+            const delta = await loadIncrementalCollabUpdatesAcid(
+              prisma,
+              noteId,
+              lastLogId,
+            );
+            lastLogId = BigInt(delta.lastUpdateId || currentLogId.toString());
+            if (delta.mergedUpdate) {
+              hadActivityThisTick = true;
+              sendEvent("crdt", {
+                lastUpdateId: delta.lastUpdateId,
+                snapshotVersion: currentSnapVersion,
+                yjsStateBase64: uint8ArrayToBase64(delta.mergedUpdate),
               });
             }
           }
@@ -183,6 +201,7 @@ export async function GET(
               lastChatSeq,
             );
             if (chatResult.messages.length > 0) {
+              hadActivityThisTick = true;
               lastChatSeq = chatResult.chatSeq;
               sendEvent("chat", {
                 messages: chatResult.messages,
@@ -204,16 +223,28 @@ export async function GET(
             ]),
           );
           if (presenceSignature !== lastPresenceKey) {
+            hadActivityThisTick = true;
             lastPresenceKey = presenceSignature;
             sendEvent("presence", { presence });
           }
 
-          if (Date.now() - lastKeepaliveAt >= KEEPALIVE_MS) {
-            lastKeepaliveAt = Date.now();
+          const now = Date.now();
+          if (hadActivityThisTick) {
+            lastActivityAt = now;
+            currentPollMs = POLL_ACTIVE_MS;
+          } else if (now - lastActivityAt > ACTIVE_GRACE_MS) {
+            currentPollMs = Math.min(
+              Math.round(currentPollMs * 1.5),
+              POLL_IDLE_MAX_MS,
+            );
+          }
+
+          if (now - lastKeepaliveAt >= KEEPALIVE_MS) {
+            lastKeepaliveAt = now;
             controller.enqueue(encoder.encode(`: keepalive\n\n`));
           }
 
-          await sleep(POLL_INTERVAL_MS, request.signal);
+          await sleep(currentPollMs, request.signal);
         }
 
         if (!request.signal.aborted) {

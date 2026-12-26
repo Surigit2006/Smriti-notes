@@ -851,7 +851,7 @@ export class CollabRoomClient {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.flushPendingUpdates();
-    }, 450);
+    }, 250);
   };
 
   private handleLocalAwarenessUpdate = () => {
@@ -897,7 +897,9 @@ export class CollabRoomClient {
           ? batch[0]
           : Y.mergeUpdates(batch);
 
-    const localSV = Y.encodeStateVector(this.ydoc);
+    const includeStateVector =
+      !this.eventSource || !this.serverConfirmedNote;
+    const localSV = includeStateVector ? Y.encodeStateVector(this.ydoc) : null;
 
     try {
       const res = await fetch(
@@ -913,7 +915,9 @@ export class CollabRoomClient {
               mergedUpdate.byteLength > 0
                 ? uint8ArrayToBase64(mergedUpdate)
                 : undefined,
-            stateVectorBase64: uint8ArrayToBase64(localSV),
+            ...(localSV
+              ? { stateVectorBase64: uint8ArrayToBase64(localSV) }
+              : {}),
             projected,
           }),
         },
