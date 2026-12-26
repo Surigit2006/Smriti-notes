@@ -105,7 +105,7 @@ const tr = (
 export const themes: SmritiTheme[] = [
   /* ───────────────────────── MODERN ───────────────────────── */
   t("notion-light", "Notion Light", "Classic Notion daylight paper with crisp ink and warm stone sidebar", "Modern", "light",
-    ["#FFFFFF", "#F7F7F5", "#FFFFFF", "#37352F", "#787774", "#E9E9E7", "#EFEFEE", "#E3E2E0", "#2383E2", "#FFFFFF"]),
+    ["#FFFFFF", "#F7F7F5", "#FFFFFF", "#37352F", "#686764", "#E9E9E7", "#EFEFEE", "#E3E2E0", "#1A6DC2", "#FFFFFF"]),
   t("notion-dark", "Notion Dark", "Signature Notion obsidian canvas with warm charcoal sidebar", "Modern", "dark",
     ["#191919", "#202020", "#252525", "#E3E2E0", "#9B9A97", "#2F2F2F", "#2C2C2C", "#373737", "#529CCA", "#FFFFFF"]),
   t("classic-dark", "Classic Dark", "Neutral dark surfaces with soft light-grey accents", "Modern", "dark",

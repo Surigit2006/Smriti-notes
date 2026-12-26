@@ -14,9 +14,9 @@
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
     "dev:vinext": "vite dev --port 3001",
-    "build:vinext": "prisma generate && vite build",
+    "build:vinext": "prisma generate && serwist build && vite build",
     "start:vinext": "vite preview",
-    "deploy:vinext": "prisma generate && vinext-cloudflare deploy"
+    "deploy:vinext": "prisma generate && serwist build && vinext-cloudflare deploy"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",

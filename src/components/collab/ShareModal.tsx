@@ -191,8 +191,6 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
         if (res.status === 404 && syncErrMessage) {
           throw new Error(syncErrMessage);
         }
-      } else if (res.ok) {
-        void collabClient?.ensureConnected();
       }
 
       if (!res.ok) {
@@ -205,7 +203,14 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
 
       const data = (await res.json()) as SharingSummaryDTO;
       setSummary(data);
-      void collabClient?.refreshAccessState();
+      const clientIsShared = Boolean(
+        collabClient?.getSnapshot().isSharedOrPublic,
+      );
+      if (data.isSharedOrPublic || clientIsShared) {
+        void collabClient?.refreshAccessState();
+      } else {
+        void collabClient?.ensureConnected();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load sharing state.",
@@ -587,6 +592,9 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
     >
       <div
         data-testid="share-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-modal-title"
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] shadow-2xl"
       >
@@ -594,7 +602,7 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold">
+              <h2 id="share-modal-title" className="truncate text-sm font-semibold">
                 Share {noteTitle?.trim() || "document"}
               </h2>
               {summary?.isLocked && (

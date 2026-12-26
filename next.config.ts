@@ -9,6 +9,17 @@ const securityHeaders = [
     key: "Permissions-Policy",
     value: "camera=(), geolocation=(), microphone=(self)",
   },
+  {
+    key: "Strict-Transport-Security",
+    value: "max-age=31536000; includeSubDomains",
+  },
+];
+
+const staticAssetCacheHeaders = [
+  {
+    key: "Cache-Control",
+    value: "public, max-age=86400, stale-while-revalidate=604800",
+  },
 ];
 
 const nextConfig: NextConfig = {
@@ -20,6 +31,22 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/icon.png",
+        headers: staticAssetCacheHeaders,
+      },
+      {
+        source: "/apple-icon.png",
+        headers: staticAssetCacheHeaders,
+      },
+      {
+        source: "/icons/:path*",
+        headers: staticAssetCacheHeaders,
+      },
+      {
+        source: "/fonts/:path*",
+        headers: staticAssetCacheHeaders,
       },
     ];
   },
