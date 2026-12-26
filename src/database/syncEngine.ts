@@ -15,6 +15,9 @@ import {
   setSyncMeta,
   subscribeOutboxChanges,
   toSyncAssetPayload,
+  toSyncFolderPayload,
+  toSyncNotePayload,
+  toSyncWorkspacePayload,
 } from "@/database/syncOutbox";
 import type {
   SyncAssetPayload,
@@ -170,8 +173,8 @@ async function uploadPendingAssetBlob(
 
 async function sendPushBatch(
   mutationsToSend: SyncMutationInput[],
-): Promise<void> {
-  if (mutationsToSend.length === 0) return;
+): Promise<SyncPushResponse | null> {
+  if (mutationsToSend.length === 0) return null;
 
   let shareToken: string | undefined;
   if (typeof window !== "undefined") {
@@ -194,6 +197,7 @@ async function sendPushBatch(
 
   const res = await fetch("/api/sync/push", {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(shareToken ? { "x-share-token": shareToken } : {}),
@@ -205,7 +209,11 @@ async function sendPushBatch(
   });
 
   if (!res.ok) {
-    throw new Error(`Sync push failed (${res.status})`);
+    const errPayload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    const detail = errPayload.error ? `: ${errPayload.error}` : "";
+    throw new Error(`Sync push failed (${res.status})${detail}`);
   }
 
   const result = (await res.json()) as SyncPushResponse;
@@ -272,6 +280,8 @@ async function sendPushBatch(
       }
     },
   );
+
+  return result;
 }
 
 async function pushOutboxItems(): Promise<void> {
@@ -340,11 +350,88 @@ async function pushOutboxItems(): Promise<void> {
   }
 }
 
+/**
+ * Directly pushes a specific local note (and its parent workspace/folder when owned)
+ * to `/api/sync/push`, throwing a descriptive error if sync fails or is rejected.
+ */
+export async function pushNoteToCloudNow(noteId: string): Promise<void> {
+  if (!noteId) return;
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    throw new Error("You appear to be offline. Connect to the internet to share.");
+  }
+
+  const localNote = await db.notes.get(noteId);
+  if (!localNote || localNote.isTrashed) {
+    return;
+  }
+
+  const activeOwnerId = currentUserId ?? (await getSyncMeta("activeUserId"));
+  const mutations: SyncMutationInput[] = [];
+  const isLocalOwner =
+    !localNote.ownerId ||
+    !activeOwnerId ||
+    localNote.ownerId === activeOwnerId ||
+    localNote.sharedRole === "OWNER";
+
+  if (isLocalOwner && localNote.workspaceId) {
+    const ws = await db.workspaces.get(localNote.workspaceId);
+    if (ws && !ws.isTrashed) {
+      mutations.push({
+        entityType: "workspace",
+        entityId: ws.id,
+        operation: "upsert",
+        payload: toSyncWorkspacePayload(ws),
+        clientUpdatedAt: ws.updatedAt,
+      });
+    }
+  }
+
+  if (isLocalOwner && localNote.folderId) {
+    const folder = await db.folders.get(localNote.folderId);
+    if (folder && !folder.isTrashed) {
+      mutations.push({
+        entityType: "folder",
+        entityId: folder.id,
+        operation: "upsert",
+        payload: toSyncFolderPayload(folder),
+        clientUpdatedAt: folder.updatedAt,
+      });
+    }
+  }
+
+  const noteOutbox = await db.syncOutbox
+    .where("[entityType+entityId]")
+    .equals(["note", noteId])
+    .first();
+
+  mutations.push({
+    ...(typeof noteOutbox?.seq === "number" ? { seq: noteOutbox.seq } : {}),
+    entityType: "note",
+    entityId: localNote.id,
+    operation: "upsert",
+    payload: toSyncNotePayload(localNote),
+    clientUpdatedAt: localNote.updatedAt,
+  });
+
+  const result = await sendPushBatch(mutations);
+  await refreshPendingCount();
+
+  const noteRejected = result?.rejected.find(
+    (r) => r.entityType === "note" && r.entityId === noteId,
+  );
+  if (noteRejected) {
+    throw new Error(`Unable to sync document (${noteRejected.reason}).`);
+  }
+}
+
 async function pullRemoteChanges(userId: string): Promise<boolean> {
   const since = await getSyncMeta("lastPulledAt");
   const query = since ? `?since=${encodeURIComponent(since)}` : "";
 
-  const res = await fetch(`/api/sync/pull${query}`, { method: "GET" });
+  const res = await fetch(`/api/sync/pull${query}`, {
+    method: "GET",
+    credentials: "include",
+  });
   if (!res.ok) {
     throw new Error(`Sync pull failed (${res.status})`);
   }

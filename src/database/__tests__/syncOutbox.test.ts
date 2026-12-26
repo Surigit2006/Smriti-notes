@@ -17,11 +17,16 @@ import {
   deleteStickyNote,
   updateStickyNote,
 } from "@/database/stickyNotes";
-import { configureSyncSession, syncNow } from "@/database/syncEngine";
+import {
+  configureSyncSession,
+  pushNoteToCloudNow,
+  syncNow,
+} from "@/database/syncEngine";
 import { prepareLocalWorkspaceForUser } from "@/database/syncOutbox";
 
 describe("IndexedDB-first Outbox & Sync Engine", () => {
   beforeEach(async () => {
+    await configureSyncSession(null);
     await Promise.all([
       db.notes.clear(),
       db.folders.clear(),
@@ -331,5 +336,68 @@ describe("IndexedDB-first Outbox & Sync Engine", () => {
 
     const derived = await createLocalNote("", "<p>Actual note body</p>");
     expect(derived.title).toBe("Actual note body");
+  });
+
+  it("pushes a specific note + parent folder directly for Share recovery and surfaces server errors", async () => {
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("navigator", { onLine: true });
+
+    await db.syncMeta.put({ key: "activeUserId", value: "user_share_1" });
+    const folder = await createLocalFolder("Share Folder");
+    const note = await createLocalNote("Share Target", "<p>body</p>", folder.id);
+    const serverTime = new Date().toISOString();
+
+    const fetchFail = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: "Cloud DB timeout" }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchFail);
+
+    await expect(pushNoteToCloudNow(note.id)).rejects.toThrow(
+      "Sync push failed (500): Cloud DB timeout",
+    );
+
+    const sentPayloads: Array<{ mutations: Array<{ entityType: string; entityId: string }> }> = [];
+    const fetchOk = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.credentials).toBe("include");
+      const url = String(input);
+      if (url === "/api/sync/push") {
+        const body = JSON.parse(String(init?.body)) as {
+          mutations: Array<{ seq?: number; entityType: string; entityId: string }>;
+        };
+        sentPayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            appliedIds: body.mutations.map((m) => ({
+              seq: m.seq,
+              entityType: m.entityType,
+              entityId: m.entityId,
+              serverUpdatedAt: serverTime,
+            })),
+            rejected: [],
+            serverTime,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchOk);
+
+    await pushNoteToCloudNow(note.id);
+    expect(sentPayloads).toHaveLength(1);
+    expect(sentPayloads[0]?.mutations.map((m) => `${m.entityType}:${m.entityId}`)).toEqual([
+      `folder:${folder.id}`,
+      `note:${note.id}`,
+    ]);
+    expect((await db.notes.get(note.id))?.syncStatus).toBe("synced");
+    expect(
+      await db.syncOutbox
+        .where("[entityType+entityId]")
+        .equals(["note", note.id])
+        .count(),
+    ).toBe(0);
   });
 });

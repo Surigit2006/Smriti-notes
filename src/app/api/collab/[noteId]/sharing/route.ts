@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma, getPrismaHttp } from "@/lib/db/prisma";
+import {
+  getPrisma,
+  getPrismaHttp,
+  isCloudflareWorkerRuntime,
+} from "@/lib/db/prisma";
 import {
   canManageSharing,
   canRead,
@@ -270,7 +275,8 @@ export async function PATCH(
     }
 
     const { noteId } = await context.params;
-    const prisma = getPrisma();
+    const useHttpClient = isCloudflareWorkerRuntime();
+    const prisma = useHttpClient ? getPrismaHttp() : getPrisma();
     const access = await resolveEffectiveRole(prisma, noteId, user.id);
 
     if (!access.exists) {
@@ -356,7 +362,9 @@ export async function PATCH(
         ? false
         : nextIsPublic;
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const applySharingPatch = async (
+      tx: PrismaClient | Prisma.TransactionClient,
+    ) => {
       const saved = await tx.note.update({
         where: { id: noteId },
         data: {
@@ -424,7 +432,11 @@ export async function PATCH(
       });
 
       return saved;
-    });
+    };
+
+    const updated = useHttpClient
+      ? await applySharingPatch(prisma)
+      : await prisma.$transaction(applySharingPatch);
 
     return NextResponse.json({
       noteId: updated.id,

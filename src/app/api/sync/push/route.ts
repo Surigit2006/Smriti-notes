@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
+import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import {
+  getPrisma,
+  getPrismaHttp,
+  isCloudflareWorkerRuntime,
+} from "@/lib/db/prisma";
 import {
   canManageSharing,
   canModifyContent,
@@ -18,6 +23,8 @@ import type {
   SyncStickyNotePayload,
   SyncWorkspacePayload,
 } from "@/lib/sync/types";
+
+export const dynamic = "force-dynamic";
 
 const ENTITY_ORDER: Record<SyncEntityType, number> = {
   workspace: 0,
@@ -76,7 +83,7 @@ export async function POST(request: Request) {
     request.headers.get("x-share-token")?.trim() ||
     null;
 
-  const prisma = getPrisma();
+  const useHttpClient = isCloudflareWorkerRuntime();
   const appliedIds: SyncPushResponse["appliedIds"] = [];
   const rejected: SyncPushResponse["rejected"] = [];
   const r2KeysToDelete: string[] = [];
@@ -114,8 +121,9 @@ export async function POST(request: Request) {
     }
   }
 
-  await prisma.$transaction(
-    async (tx) => {
+  const applyOrderedMutations = async (
+    tx: PrismaClient | Prisma.TransactionClient,
+  ) => {
       // Preload all referenced records in batched queries to avoid N+1 round-trips.
       const [
         existingWorkspaces,
@@ -792,9 +800,28 @@ export async function POST(request: Request) {
           });
         }
       }
-    },
-    { maxWait: 10_000, timeout: 30_000 },
-  );
+  };
+
+  try {
+    if (useHttpClient) {
+      // Cloudflare Workers: use stateless Neon HTTP client (no WebSocket Pool or per-request WASM init).
+      await applyOrderedMutations(getPrismaHttp());
+    } else {
+      const prisma = getPrisma();
+      await prisma.$transaction(applyOrderedMutations, {
+        maxWait: 10_000,
+        timeout: 30_000,
+      });
+    }
+  } catch (error) {
+    console.error("[Sync Push Error]", error);
+    const message =
+      error instanceof Error ? error.message : "Failed to sync changes to cloud database.";
+    return NextResponse.json(
+      { error: message },
+      { status: 500 },
+    );
+  }
 
   if (r2KeysToDelete.length > 0 && isR2Configured()) {
     await Promise.allSettled(r2KeysToDelete.map((key) => deleteR2Object(key)));

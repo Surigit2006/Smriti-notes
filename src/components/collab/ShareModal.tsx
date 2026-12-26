@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { useSyncStatus } from "@/components/SyncProvider";
+import { pushNoteToCloudNow } from "@/database/syncEngine";
 import { useOptionalCollab } from "./CollabContext";
 import {
   membershipLabel,
@@ -127,11 +128,14 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
   const [requestMessage, setRequestMessage] = useState("");
   const [requesting, setRequesting] = useState(false);
 
+  const ensureNotePersisted = collab?.ensureNotePersisted;
+
   const fetchSharing = useCallback(async () => {
     if (!noteId || !user) return;
     setLoading(true);
     setError(null);
     try {
+      await ensureNotePersisted?.();
       const qs = shareToken
         ? `?shareToken=${encodeURIComponent(shareToken)}`
         : "";
@@ -141,12 +145,24 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
       );
 
       if (res.status === 404) {
+        let syncErrMessage: string | null = null;
         await triggerSync();
+        try {
+          await pushNoteToCloudNow(noteId);
+        } catch (syncErr) {
+          syncErrMessage =
+            syncErr instanceof Error
+              ? syncErr.message
+              : "Could not sync this document to the cloud.";
+        }
         await collabClient?.ensureConnected();
         res = await fetch(
           `/api/collab/${encodeURIComponent(noteId)}/sharing${qs}`,
           { credentials: "include" },
         );
+        if (res.status === 404 && syncErrMessage) {
+          throw new Error(syncErrMessage);
+        }
       } else {
         void collabClient?.ensureConnected();
       }
@@ -168,7 +184,7 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
     } finally {
       setLoading(false);
     }
-  }, [noteId, user, triggerSync, collabClient, shareToken]);
+  }, [noteId, user, triggerSync, collabClient, shareToken, ensureNotePersisted]);
 
   useEffect(() => {
     if (!open) return;
@@ -650,8 +666,17 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
               {error && (
-                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
-                  {error}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                  <span className="min-w-0 flex-1">{error}</span>
+                  {!summary && !loading && (
+                    <button
+                      type="button"
+                      onClick={() => void fetchSharing()}
+                      className="shrink-0 rounded-md border border-red-500/40 px-2 py-0.5 text-[11px] font-medium text-red-300 transition-colors hover:bg-red-500/20"
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 
