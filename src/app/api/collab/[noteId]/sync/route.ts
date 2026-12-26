@@ -172,7 +172,12 @@ export async function POST(
 
     const shareToken =
       body.shareToken?.trim() || parseShareTokenFromRequest(request);
-    const prisma = getPrisma();
+    // High-frequency presence heartbeats and leave notifications do not run DB
+    // transactions; use stateless Neon HTTP client to avoid per-request WASM/WS overhead.
+    const needsTransaction = Boolean(
+      body.bootstrapUpdateBase64 || body.updateBase64 || body.projected,
+    );
+    const prisma = needsTransaction ? getPrisma() : getPrismaHttp();
 
     const access = await resolveEffectiveRole(
       prisma,

@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -33,6 +34,9 @@ interface SyncContextValue extends SyncStatusSnapshot {
   signOut: () => Promise<void>;
 }
 
+const RETRY_SYNC_INTERVAL_MS = 300_000; // 5 min retry when pending/error
+const FOCUS_SYNC_THROTTLE_MS = 300_000; // Throttle idle focus/visibility pulls to 5 min
+
 const SyncContext = createContext<SyncContextValue | null>(null);
 
 export function SyncProvider({ children }: { children: ReactNode }) {
@@ -40,6 +44,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const [syncSnapshot, setSyncSnapshot] = useState<SyncStatusSnapshot>(() =>
     getSyncStatusSnapshot(),
   );
+  const lastFocusSyncAtRef = useRef<number>(0);
 
   const user: SyncUserInfo | null = session?.user
     ? {
@@ -58,39 +63,74 @@ export function SyncProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (sessionPending) return;
+    if (user?.id) {
+      lastFocusSyncAtRef.current = Date.now();
+    }
     void configureSyncSession(user?.id ?? null);
   }, [user?.id, sessionPending]);
 
+  const needsRetry =
+    syncSnapshot.pendingCount > 0 || syncSnapshot.state === "error";
+
   useEffect(() => {
+    const maybeSyncOnFocusOrVisible = () => {
+      if (
+        document.visibilityState !== "visible" ||
+        !user?.id ||
+        !navigator.onLine
+      ) {
+        return;
+      }
+      const now = Date.now();
+      const elapsed = now - lastFocusSyncAtRef.current;
+      const latest = getSyncStatusSnapshot();
+      const hasPendingOrError =
+        latest.pendingCount > 0 || latest.state === "error";
+      if (!hasPendingOrError && elapsed < FOCUS_SYNC_THROTTLE_MS) {
+        return;
+      }
+      lastFocusSyncAtRef.current = now;
+      void syncNow();
+    };
+
     const handleOnline = () => {
+      lastFocusSyncAtRef.current = Date.now();
       void syncNow();
     };
     const handleOffline = () => {
       void configureSyncSession(user?.id ?? null);
     };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible" && user?.id) {
-        void syncNow();
-      }
-    };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", maybeSyncOnFocusOrVisible);
+    document.addEventListener("visibilitychange", maybeSyncOnFocusOrVisible);
 
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible" && user?.id && navigator.onLine) {
-        void syncNow();
-      }
-    }, 60_000);
+    // Smart retry: only poll when there are pending outbox mutations or a sync error,
+    // costing 0 Worker requests while idle and synced.
+    const intervalId =
+      user?.id && needsRetry
+        ? window.setInterval(() => {
+            if (
+              document.visibilityState === "visible" &&
+              navigator.onLine
+            ) {
+              lastFocusSyncAtRef.current = Date.now();
+              void syncNow();
+            }
+          }, RETRY_SYNC_INTERVAL_MS)
+        : null;
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.clearInterval(intervalId);
+      window.removeEventListener("focus", maybeSyncOnFocusOrVisible);
+      document.removeEventListener("visibilitychange", maybeSyncOnFocusOrVisible);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
     };
-  }, [user?.id]);
+  }, [user?.id, needsRetry]);
 
   const triggerSync = useCallback(async () => {
     await syncNow();

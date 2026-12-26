@@ -628,7 +628,7 @@ export class CollabRoomClient {
         .catch(() => {
           // Non-fatal presence heartbeat miss
         });
-    }, 2500);
+    }, 4000);
   }
 
   async sendMessage(params: {
@@ -851,7 +851,7 @@ export class CollabRoomClient {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.flushPendingUpdates();
-    }, 180);
+    }, 450);
   };
 
   private handleLocalAwarenessUpdate = () => {
@@ -1023,7 +1023,8 @@ export class CollabRoomClient {
         this.eventSource = null;
       }
       this.reconnectAttempts = 0;
-      this.scheduleReconnect(1000);
+      // Add randomized jitter so concurrent collaborators do not stampede at once
+      this.scheduleReconnect(1000 + Math.floor(Math.random() * 800));
     });
 
     es.addEventListener("crdt", (event) => {

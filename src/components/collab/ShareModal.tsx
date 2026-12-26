@@ -83,6 +83,25 @@ function describeAuditAction(action: string, meta: Record<string, unknown> | nul
   }
 }
 
+async function readApiError(res: Response, fallback: string): Promise<string> {
+  const text = await res.text().catch(() => "");
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) return parsed.error;
+    } catch {
+      // Non-JSON response (e.g., Cloudflare HTML/plain-text 5xx)
+    }
+  }
+  if (res.status >= 500) {
+    return `${fallback} (Server returned HTTP ${res.status}. Please retry in a moment.)`;
+  }
+  if (res.status === 429) {
+    return `${fallback} (Rate limited — please wait a few seconds and retry.)`;
+  }
+  return res.status ? `${fallback} (HTTP ${res.status})` : fallback;
+}
+
 export function ShareModal({ noteTitle }: ShareModalProps) {
   const collab = useOptionalCollab();
   const { user, triggerSync } = useSyncStatus();
@@ -144,6 +163,15 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
         { credentials: "include" },
       );
 
+      // Brief single automatic retry on transient edge/DB 5xx glitches
+      if (res.status >= 500 && res.status < 600) {
+        await new Promise((r) => setTimeout(r, 400));
+        res = await fetch(
+          `/api/collab/${encodeURIComponent(noteId)}/sharing${qs}`,
+          { credentials: "include" },
+        );
+      }
+
       if (res.status === 404) {
         let syncErrMessage: string | null = null;
         await triggerSync();
@@ -163,15 +191,16 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
         if (res.status === 404 && syncErrMessage) {
           throw new Error(syncErrMessage);
         }
-      } else {
+      } else if (res.ok) {
         void collabClient?.ensureConnected();
       }
 
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(errBody.error || "Unable to load sharing details.");
+        const message = await readApiError(
+          res,
+          "Unable to load sharing details.",
+        );
+        throw new Error(message);
       }
 
       const data = (await res.json()) as SharingSummaryDTO;
@@ -668,7 +697,7 @@ export function ShareModal({ noteTitle }: ShareModalProps) {
               {error && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
                   <span className="min-w-0 flex-1">{error}</span>
-                  {!summary && !loading && (
+                  {!loading && (
                     <button
                       type="button"
                       onClick={() => void fetchSharing()}

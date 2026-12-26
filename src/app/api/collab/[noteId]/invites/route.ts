@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrisma, getPrismaHttp } from "@/lib/db/prisma";
 import {
   canManageSharing,
   generateOpaqueToken,
@@ -264,7 +264,7 @@ export async function DELETE(
     }
 
     const { noteId } = await context.params;
-    const prisma = getPrisma();
+    const prisma = getPrismaHttp();
     const access = await resolveEffectiveRole(prisma, noteId, user.id);
 
     if (!access.exists) {

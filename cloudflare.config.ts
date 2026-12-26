@@ -16,7 +16,15 @@ export default defineConfig({
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
-      runWorkerFirst: ["/*", "!/_next/static/*", "!/*/_next/static/*"],
+      runWorkerFirst: [
+        "/*",
+        "!/_next/static/*",
+        "!/*/_next/static/*",
+        "!/icons/*",
+        "!/fonts/*",
+        "!/sw.js",
+        "!/sw.js.map",
+      ],
     },
     env: {
       ASSETS: bindings.assets(),

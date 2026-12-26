@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 import { isR2Configured } from "@/lib/storage/r2";
 import {
   classifyAssetCategory,
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
 
   const [notes, folders, stickyNotes, assets] = await Promise.all([
     prisma.note.findMany({

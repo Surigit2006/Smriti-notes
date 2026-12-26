@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getEnabledOAuthProviders } from "@/lib/auth";
 import { getAuthenticatedUser } from "@/lib/auth-session";
-import { getPrisma } from "@/lib/db/prisma";
+import { getPrismaHttp } from "@/lib/db/prisma";
 
 export async function GET(request: Request) {
   const user = await getAuthenticatedUser(request);
@@ -9,7 +9,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const prisma = getPrisma();
+  const prisma = getPrismaHttp();
   const accounts = await prisma.account.findMany({
     where: { userId: user.id },
     select: {
